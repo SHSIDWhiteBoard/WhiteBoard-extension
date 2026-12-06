@@ -59,7 +59,11 @@ async function main() {
   assert.equal(view.assignments[2].finished,false);
   assert(!view.home_due.some(d=>d.id==='old'));
   assert.equal(old.status,'todo'); // No remote submission or mutation of submission evidence.
+  const pending={id:'pending',course_id:'math',title:'Assembly',kind:'other',classification_pending:true};
+  assert.equal(core.classify([pending],[],{math:{inventory_complete:true,complete:false}})[0].classification_pending,false);
+  assert.equal(core.classify([pending],[],{math:{inventory_complete:false}})[0].classification_pending,true);
   assert.equal(core.courseList([{id:'membership-id',courseId:'math',modifiedDate:'2020-01-01',lastAccessDate:new Date().toISOString()}])[0].id,'math');
+
   // Only inventory metadata is read for old courses. Nested recent content,
   // unknown dates and failed inventories must not be discarded.
   const recent=new Date(now).toISOString(),ancient='2020-01-01T00:00:00Z';
@@ -82,9 +86,15 @@ async function main() {
   assert.equal(activity.model.cache.old,undefined);
   revived=true;await activity.run();assert(activity.model.courses.some(c=>c.id==='old'));
 
-  const pending={id:'pending',course_id:'math',title:'Assembly',kind:'other',classification_pending:true};
-  assert.equal(core.classify([pending],[],{math:{inventory_complete:true,complete:false}})[0].classification_pending,false);
-  assert.equal(core.classify([pending],[],{math:{inventory_complete:false}})[0].classification_pending,true);
+  const gradesEngine=new Engine(origin,async()=>({}));gradesEngine.user='a';
+  const savedGrade={id:'saved',course_id:'math',title:'Essay',label:'8 / 10'};
+  gradesEngine.model.grades=[savedGrade];
+  gradesEngine.request=async()=>{throw Error('Network unavailable');};
+  gradesEngine.listing=async()=>({complete:false,items:[]});
+  assert.equal((await gradesEngine.courseGrades({id:'math'}))[0],savedGrade);
+  assert.equal(gradesEngine.model.grade_errors.math,true);
+  gradesEngine.request=async()=>{const e=Error('Session expired');e.auth=true;throw e;};
+  await assert.rejects(gradesEngine.courseGrades({id:'math'}),e=>e.auth===true);
   const calls=[];let finish;
   const engine=new Engine(origin,async message=>{calls.push(message.type);return {acquired:true};});
   engine.user='a';engine.identity=async()=>({id:'a'});

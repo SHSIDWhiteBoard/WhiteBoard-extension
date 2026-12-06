@@ -45,6 +45,9 @@ def main():
             while time.monotonic()-started<args.timeout:
                 result=frame.evaluate('''({loading,error:!!jobError,courses:state.courses.length,
                     assignments:state.assignments.length,grades:state.graded.length,
+                    checking_type:state.calendar.filter(e=>e.classification_pending).length,
+                    auto_completed:state.assignments.filter(a=>a.auto_completed).length,
+                    grade_warning:!!state.errors.grades,
                     files:state.content_nodes.length,indexed:state.files_indexed,
                     incomplete:state.content_health.courses.length,
                     unknown_sizes:state.content_health.stats.unknown_sizes,
@@ -55,9 +58,11 @@ def main():
             print('HTTP status counts:',dict(counts),flush=True)
             assert result['courses']>0 and result['assignments']>0 and result['files']>0 and result['grades']>0,result
             assert not result['loading'] and not result['error'],result
+            assert frame.evaluate('state.assignments.filter(a=>a.auto_completed).every(a=>a.finished)'),result
             for route in ['/assignments','/calendar','/grades','/contents','/settings']:
                 ui.locator('nav [data-go="'+route+'"]').click()
                 assert ui.locator('#page-body').inner_text().strip()
+                if route=='/grades':assert ui.locator('.grade-course').count()>0
             print('Live school extension navigation and crawl passed.',flush=True)
             ctx.close()
 

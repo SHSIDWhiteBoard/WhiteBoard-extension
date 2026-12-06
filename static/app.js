@@ -1639,6 +1639,7 @@ function gradesView() {
       <div class="bar"><span data-bar="${line.percent}" style="background:${line.ink}"></span></div>
     </div>`).join("");
   return `<h2>Grades</h2><p class="muted">Posted scores and submitted work waiting for a grade. Percentages are unweighted points estimates; Blackboard may use a different weighting.</p>
+    ${state.errors?.grades ? `<button class="outline-btn" id="retry-failed-courses" ${loading ? 'disabled' : ''}>Retry failed courses</button>` : ''}
     ${searchBox("grades", "Search grades")}
     <div class="row"><label for="grades-sort">Sort grades by</label><select id="grades-sort">${[
       ["name-asc", "Name: A–Z"], ["name-desc", "Name: Z–A"],
@@ -2797,7 +2798,7 @@ function errorBanners() {
     harvest: "Could not read Ultra pages",
     profile: "Could not load your profile",
     calendar: "Couldn't load deadlines",
-    grades: "Couldn't load grades",
+    grades: "Some grades are unavailable",
     courses: "Couldn't load courses",
     refresh: "Refresh failed",
     files: "Some files could not be loaded",

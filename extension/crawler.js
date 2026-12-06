@@ -81,7 +81,7 @@ globalThis.WBCrawler = class {
       this.check();if(seen.has(next))return {items,complete:false,reason:'Blackboard repeated a listing page.'};seen.add(next);
       const row=await this.request(next),list=WBCore.rows(row.data);
       if(row.status!==200||list===null)return {items,complete:false,reason:row.status===403?'Blackboard denied access to this section.':`Could not verify this section (HTTP ${row.status}).`};
-      for(const item of list){const id=String(item.id||item.courseId||item.course?.id||'');if(!id||ids.has(id))return {items,complete:false,reason:'The listing changed during refresh or contains unsupported items.'};ids.add(id);items.push(item);if(items.length>5000)return {items:items.slice(0,5000),complete:false,reason:'Course exceeds the 5,000-item limit.'};}
+      for(const item of list){const id=String(item.id||item.columnId||item.item?.id||item.column?.id||item.courseId||item.course?.id||'');if(!id||ids.has(id))return {items,complete:false,reason:'The listing changed during refresh or contains unsupported items.'};ids.add(id);items.push(item);if(items.length>5000)return {items:items.slice(0,5000),complete:false,reason:'Course exceeds the 5,000-item limit.'};}
       next=row.data?.paging?.nextPage||row.data?.paging?.next||'';
     }return {items,complete:!next,reason:next?'The listing exceeds the pagination limit.':''};
   }
@@ -161,16 +161,16 @@ globalThis.WBCrawler = class {
       else this.model.errors.calendar='Calendar could not be refreshed; previously saved dates are shown.';
       this.model.deadlines=WBCore.classify((this.model.deadlines||[]).filter(d=>!excluded.has(d.course_id)),this.model.nodes||[],this.model.cache);
       this.stage('deadlines','Deadlines ready. Checking grades and course files…',.2);await this.save();
-      const grades=await this.parallel(this.model.courses,async c=>{
-        const path='/webapps/bb-mygrades-BBLEARN/myGrades?course_id='+encodeURIComponent(c.id)+'&stream_name=mygrades&is_stream=false',page=await this.request(path,{json:false});
-        if(page.status===200){const values=WBCore.htmlGrades(page.text,c.id,this.origin);if(values.length)return values;}
-        const result=await this.firstList([`/learn/api/v1/users/${u}/courses/${encodeURIComponent(c.id)}/gradebook/grades`,`/learn/api/v1/courses/${encodeURIComponent(c.id)}/gradebook/grades?userId=${u}`]);
-        if(result?.complete)return WBCore.grades(result.items,c.id,this.origin);
-        this.model.errors.grades='Some course grades could not be verified; saved grades are retained.';
-        return (this.model.grades||[]).filter(g=>g.course_id===c.id);
-      },6);
-      this.model.grades=grades.flat();this.stage('dashboard','Dashboard ready. Checking file links…',.3);await this.save();
     }
+    const gradeCourses=this.model.courses.filter(c=>!retry_failed||this.model.grade_errors?.[c.id]);
+    if(!retry_failed)this.model.grade_errors={};
+    await this.parallel(gradeCourses,async course=>{
+      const values=await this.courseGrades(course);
+      this.model.grades=this.model.grades.filter(g=>g.course_id!==course.id).concat(values);
+      this.job.revision++;
+    },6);
+    if(Object.keys(this.model.grade_errors||{}).length)this.model.errors.grades='Some course grades could not be verified; available and saved grades are shown. Use Retry failed courses to try again.';
+    this.stage('dashboard','Dashboard ready. Checking file links…',.3);await this.save();
     this.model.files_indexed=false;this.model.stats={reused:0,added:0,changed:0,removed:0,pending_removal:0};
     const courses=this.model.courses.filter(c=>!retry_failed||this.model.cache?.[c.id]?.complete===false);
     let completed=0;
@@ -197,6 +197,27 @@ globalThis.WBCrawler = class {
     if(!retry_failed)this.model.fetched_at=Date.now()/1000;
     this.model.deadlines=WBCore.classify(this.model.deadlines||[],this.model.nodes,this.model.cache);
     await this.save();this.stage('complete',Object.values(this.model.cache).some(c=>!c.complete)||Object.keys(this.model.grade_errors||{}).length?'Refresh finished; some courses need attention.':'Refresh complete.',1);
+  }
+  async courseGrades(course){
+    const id=encodeURIComponent(course.id),u=encodeURIComponent(this.user);
+    this.model.grade_errors||={};
+    const paths=[{path:'/webapps/bb-mygrades-BBLEARN/myGrades?course_id='+id+'&stream_name=mygrades&is_stream=false',html:true},
+      {path:`/learn/api/v1/users/${u}/courses/${id}/gradebook/grades`},{path:`/learn/api/v1/courses/${id}/gradebook/grades?userId=${u}`}];
+    for(const {path,html} of paths){
+      try{
+        if(html){
+          const page=await this.request(path,{json:false});
+          if(page.status!==200)continue;
+          const values=WBCore.htmlGrades(page.text,course.id,this.origin);
+          if(!values.length&&!WBCore.gradePageComplete(page.text))continue;
+          delete this.model.grade_errors[course.id];return values;
+        }
+        const result=await this.listing(path);
+        if(result.complete){delete this.model.grade_errors[course.id];return WBCore.grades(result.items,course.id,this.origin);}
+      }catch(error){if(error.auth||this.cancelled)throw error;}
+    }
+    this.model.grade_errors[course.id]=true;
+    return this.model.grades.filter(g=>g.course_id===course.id);
   }
   async inventory(course){
     const id=encodeURIComponent(course.id),base=`/learn/api/public/v1/courses/${id}/contents`;

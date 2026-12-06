@@ -31,25 +31,33 @@ def main():
                 if state['user'] is None:status=401;data={}
                 else:data={'id':state['user'],'userName':'demo','name':{'given':'Test','family':'Student'}}
             elif 'memberships' in path or path.endswith('/courses'):
-                data={'results':[{'id':cid,'course':{'id':cid,'name':name}} for cid,name in [('_10_1','Math'),('_20_1','English')]]}
+                data={'results':[{'id':cid,'lastAccessDate':'2026-12-06T00:00:00Z','course':{'id':cid,'name':name,'modifiedDate':'2020-01-01T00:00:00Z'}} for cid,name in [('_10_1','Math'),('_20_1','English'),('_30_1','Old course')]]}
             elif 'calendar' in path:
                 data={'results':[{'id':'deadline','courseId':'_10_1','contentId':'_a_1','title':'Essay','startDate':'2027-01-10T10:00:00Z','contentHandler':{'id':'resource/x-bb-assignment'}},
-                                 {'id':'event','title':'Assembly','type':'event','startDate':'2027-01-11T10:00:00Z'}]}
+                                 {'itemSourceId':'event','calendarId':'_10_1','title':'Assembly','itemSourceType':'blackboard.data.calendar.CalendarEntry','userCreated':True,'startDate':'2027-01-11T10:00:00Z'},
+                                 {'itemSourceId':'old-work','calendarId':'_10_1','title':'Old work','itemSourceType':'blackboard.platform.gradebook2.GradableItem','startDate':'2020-01-10T10:00:00Z'},
+                                 {'id':'untyped','courseId':'_20_1','title':'Class meeting','startDate':'2027-01-11T10:00:00Z'},
+                                 {'id':'excluded','courseId':'_30_1','title':'Old course work','type':'assignment','startDate':'2020-01-10T10:00:00Z'}]}
             elif 'myGrades' in path:
+                if query.get('course_id')==['_20_1']:
+                    route.fulfill(content_type='text/html',body='<div id="grades_wrapper"><div class="itemRow calculatedRow"><div class="gradable">Total</div><span class="grade">-</span></div></div>');return
+                if state.get('grade_fail'):
+                    route.fulfill(status=500,content_type='text/html',body='<h1>Unavailable</h1>');return
                 route.fulfill(content_type='text/html',body='<div class="itemRow"><div class="gradable"><a>Essay</a><a>Assignment</a></div><span class="grade"><span class="hideoff">Grade:</span>8</span><span class="pointsPossible">/ 10</span><div class="feedback">Well explained</div></div>');return
             elif path.endswith('/download'):
                 route.fulfill(status=206,headers={'Content-Type':'application/pdf','Content-Range':'bytes 0-0/2048','Content-Length':'1'},body='x');return
             elif path.endswith('/attachments'):
                 data={'results':[] if '/_a_1/' in path else [{'id':'_att_1','fileName':state['name']}]}
             elif path.endswith('/contents'):
-                if state['deny']:status=403;data={}
+                if '/_30_1/' in path:data={'results':[{'id':'old-folder','title':'Old folder','modified':'2020-01-01T00:00:00Z','hasChildren':True,'contentHandler':{'id':'resource/x-bb-folder'}}]}
+                elif state['deny']:status=403;data={}
                 else:
                     values=[{'id':'_f_1','title':'Exercises','modified':'2026-12-01T00:00:00Z','hasChildren':True,'contentHandler':{'id':'resource/x-bb-folder'}},
                             {'id':'_a_1','title':'Essay','modified':'2026-12-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-assignment'},'body':'<p>Explain your reasoning.</p><a href="/rubric.pdf">Rubric</a>'}]
                     if not state['missing']:values.append({'id':'_p_1','parentId':'_f_1','title':state['name'],'modified':state['revision'],'created':'2026-11-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-file'}})
                     data={'results':values}
             elif path.endswith('/children'):
-                data={'results':[]};status=403 if state['deny'] else 200
+                data={'results':[]};status=403 if state['deny'] or '/_30_1/' in path else 200
             elif path.startswith('/learn/api/'):
                 status=404;data={}
             if data is not None:route.fulfill(status=status,content_type='application/json',body=json.dumps(data));return
@@ -75,7 +83,12 @@ def main():
                 raise AssertionError(frame().evaluate('({loading,jobError,state})'))
             finished()
             assert frame().evaluate('state.courses.length')==2
-            assert frame().evaluate('state.assignments.length')==1
+            assert frame().evaluate('state.assignments.length')==2
+            assert frame().evaluate('state.assignments.find(a=>a.id==="old-work").auto_completed')
+            assert frame().evaluate('state.calendar.every(e=>!e.classification_pending)')
+            assert frame().evaluate('state.calendar.find(e=>e.id==="event").kind')=='other'
+            assert frame().evaluate('!state.errors.grades')
+            assert not any('/_30_1/' in path and not path.endswith(('/contents','/children')) or query.get('course_id')==['_30_1'] for path,query,_ in calls)
             assert page.locator('#native-submit').evaluate('(e)=>e.inert || e.closest("[inert]")!==null')
             assert frame().evaluate('state.graded.some(g=>g.label==="8 / 10")')
             assert frame().evaluate('state.assignments[0].status==="submitted"')
@@ -87,6 +100,13 @@ def main():
             (ROOT/'build').mkdir(exist_ok=True)
             page.screenshot(path=str(ROOT/'build/extension-preview.png'))
             print('Initial crawl, session sharing, all pages, search, grades and file sizes passed.',flush=True)
+            state['grade_fail']=True;ui.locator('#refresh').click();finished()
+            assert frame().evaluate('!!state.errors.grades && state.graded.some(g=>g.label==="8 / 10")')
+            ui.locator('nav [data-go="/grades"]').click()
+            state['grade_fail']=False;calls.clear();ui.locator('#retry-failed-courses').click();finished()
+            assert frame().evaluate('!state.errors.grades')
+            assert not any('memberships' in path or path.endswith('/contents') for path,_,_ in calls)
+            print('Old course exclusion, automatic completion, Blackboard event types, empty grade pages and grade retry passed.',flush=True)
             calls.clear();ui.locator('#refresh').click();finished()
             assert not any(path.endswith('/attachments') for path,_,_ in calls),calls
             assert frame().evaluate('state.content_health.stats.reused')==6
@@ -124,7 +144,7 @@ def main():
             print('Changed content, failed-scope retention and two-check removal passed.',flush=True)
             ui.locator('nav [data-go="/assignments"]').click()
             ui.locator('[data-folder="submitted"]').click()
-            ui.locator('article[data-go]').first.click()
+            ui.locator('article[data-go]').filter(has_text='Essay').first.click()
             assert 'Explain your reasoning.' in ui.locator('#page-body').inner_text()
             assert 'Rubric' in ui.locator('#page-body').inner_text()
             with ctx.expect_page() as opened:ui.locator('[data-open]').first.click()

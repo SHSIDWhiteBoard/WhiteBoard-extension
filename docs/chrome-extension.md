@@ -52,9 +52,13 @@ fragment. It uses that browser profile's existing school session.
 
 Submitting work, taking tests and changing school records always happens in the
 native interface. **Mark done** and **Ignore** only change WhiteBoard's local
-view. Submission status can be inferred from matching graded/submitted entries;
-ungraded attempts are not independently probed in this preview. Ambiguous calendar
-entries say **Checking type** until course content identifies them. Course totals
+view. Assignments whose deadlines are more than one calendar year old are
+automatically marked done locally, including previously cached assignments. This
+does not submit work on Blackboard. Submission status can be inferred from matching
+graded/submitted entries; ungraded attempts are not independently probed in this
+preview. Blackboard calendar source types distinguish events from graded work
+immediately. Other ambiguous entries say **Checking type** until course content
+identifies them or a complete inventory confirms they are events. Course totals
 and announcements are not ported yet. Google Calendar sync and folder/batch ZIP
 downloads are also not included. Select one file to open it, then save it with
 Chrome. The desktop application remains available for these additional features.
@@ -74,6 +78,20 @@ Signing out hides it but retains it for the next verified login. Use **Settings 
 Clear cached course data** to remove this account's course data while retaining
 preferences. Removing the extension removes its browser storage for all accounts.
 Use a personal browser profile rather than sharing one with classmates.
+
+Refresh checks lightweight course and folder inventories first. Courses whose
+available material has not changed in one calendar year are excluded before
+loading grades, item details, attachments or sizes. Their cached course data and
+calendar entries are removed from the dashboard. Visiting an old course does not
+make it active. A later refresh brings it back if new material appears. Explicitly
+denied folders do not count as available material; missing dates, network failures
+and truncated inventories keep a course included until its age can be verified.
+Empty courses use their course creation/modification date.
+
+Grades appear as each course finishes loading. A course with only total rows is
+a valid empty grade list. Failed grade requests retain that course's saved grades
+and do not block other courses. Use **Grades → Retry failed courses** to retry
+failed grades without repeating the whole crawl.
 
 Refresh rechecks course and folder inventories and reuses records with unchanged
 revisions. It does not download file bodies. Missing sizes use HEAD or a one-byte
