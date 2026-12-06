@@ -224,9 +224,9 @@ input[type="password"], input[type="text"], textarea {
   flex: 1; background: white; border-radius: 18px; padding: 8px 14px; font-size: 14px;
 }
 .modal-back {
-  position: fixed; inset: 0; background: rgba(15,23,42,.35); display: flex; align-items: center; justify-content: center;
+  position: fixed; inset: 0; z-index: 100; background: rgba(15,23,42,.35); display: flex; align-items: center; justify-content: center;
 }
-.modal { background: white; border-radius: 12px; padding: 16px; width: min(520px, 92vw); max-height: 70vh; overflow: auto; }
+.modal { background: white; color: var(--text); border-radius: 12px; padding: 16px; width: min(520px, 92vw); max-height: 70vh; overflow: auto; }
 .color-dot {
   width: 22px; height: 22px; border-radius: 4px; background: white; flex: 0 0 auto;
 }

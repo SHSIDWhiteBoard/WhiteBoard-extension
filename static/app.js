@@ -44,6 +44,7 @@ let contentsNote = "";
 let selectMode = false;
 let selectedAssignments = new Set();
 let filterDialog = null;
+let paintedFilterDialog = null;
 let contentIndex = null;
 let searchTimer = 0;
 let lazyRequests = new Set();
@@ -1053,14 +1054,13 @@ function shellFrame() {
       <label class="check"><input id="hide-filtered" type="checkbox" /> Hide assignments outside this filter</label>
       <label class="check"><input id="load-filter" type="checkbox" /> Next launch, only load this filter</label>
       <div class="course-list" id="course-list"></div>
-      <div id="filter-modal"></div>
     </aside>
     <div class="main">
       <header class="topbar" id="topbar"></header>
       <div id="busy-slot"></div>
       <div class="content" id="page-body"></div>
     </div>
-  </div>`;
+  </div><div id="filter-modal"></div>`;
 }
 
 function paintChrome() {
@@ -1178,6 +1178,9 @@ function paintFilterChrome() {
 function paintFilterDialog() {
   const host = document.getElementById("filter-modal");
   if (!host) return;
+  // Refreshing courses must not replace a dialog that is being read or edited.
+  if (paintedFilterDialog === filterDialog && !!host.firstElementChild === !!filterDialog) return;
+  paintedFilterDialog = filterDialog;
   host.innerHTML = filterDialog ? filterModal() : "";
 }
 
@@ -3311,14 +3314,19 @@ function enhanceAccessibility() {
   });
   document.querySelectorAll('[data-folder]').forEach(el=>el.setAttribute('aria-expanded',String(!!openFolders[el.dataset.folder])));
   const modal=document.querySelector('.modal');
+  const shell=document.getElementById('shell');
   if (modal) {
     modal.setAttribute('role','dialog'); modal.setAttribute('aria-modal','true');
     const heading=modal.querySelector('h3'); if (heading) { heading.id='dialog-title'; modal.setAttribute('aria-labelledby',heading.id); }
     if (!activeModal) focusBeforeModal=document.activeElement;
+    if (shell) shell.inert=!shell.contains(modal);
     if (modal!==activeModal) { activeModal=modal; (modal.querySelector('input,button,select') || modal).focus(); }
-  } else if (activeModal) {
-    activeModal=null;
-    if (focusBeforeModal?.isConnected) focusBeforeModal.focus();
+  } else {
+    if (shell) shell.inert=false;
+    if (activeModal) {
+      activeModal=null;
+      if (focusBeforeModal?.isConnected) focusBeforeModal.focus();
+    }
   }
 }
 function onKeyDown(event) {

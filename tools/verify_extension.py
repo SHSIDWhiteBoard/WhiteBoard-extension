@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 import time
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit, parse_qs
 from playwright.sync_api import sync_playwright
 from build_extension import build
@@ -36,6 +37,7 @@ def main():
                 data={'results':[{'id':'deadline','courseId':'_10_1','contentId':'_a_1','title':'Essay','startDate':'2027-01-10T10:00:00Z','contentHandler':{'id':'resource/x-bb-assignment'}},
                                  {'itemSourceId':'event','calendarId':'_10_1','title':'Assembly','itemSourceType':'blackboard.data.calendar.CalendarEntry','userCreated':True,'startDate':'2027-01-11T10:00:00Z'},
                                  {'itemSourceId':'old-work','calendarId':'_10_1','title':'Old work','itemSourceType':'blackboard.platform.gradebook2.GradableItem','startDate':'2020-01-10T10:00:00Z'},
+                                 {'id':'recent-overdue','courseId':'_10_1','title':'Recent overdue work','type':'assignment','startDate':(datetime.now(timezone.utc)-timedelta(days=2)).isoformat()},
                                  {'id':'untyped','courseId':'_20_1','title':'Class meeting','startDate':'2027-01-11T10:00:00Z'},
                                  {'id':'excluded','courseId':'_30_1','title':'Old course work','type':'assignment','startDate':'2020-01-10T10:00:00Z'}]}
             elif 'myGrades' in path:
@@ -83,7 +85,7 @@ def main():
                 raise AssertionError(frame().evaluate('({loading,jobError,state})'))
             finished()
             assert frame().evaluate('state.courses.length')==2
-            assert frame().evaluate('state.assignments.length')==2
+            assert frame().evaluate('state.assignments.length')==3
             assert frame().evaluate('state.assignments.find(a=>a.id==="old-work").auto_completed')
             assert frame().evaluate('state.calendar.every(e=>!e.classification_pending)')
             assert frame().evaluate('state.calendar.find(e=>e.id==="event").kind')=='other'
@@ -100,6 +102,44 @@ def main():
             (ROOT/'build').mkdir(exist_ok=True)
             page.screenshot(path=str(ROOT/'build/extension-preview.png'))
             print('Initial crawl, session sharing, all pages, search, grades and file sizes passed.',flush=True)
+            def assert_popup():
+                frame().wait_for_function("document.querySelector('.modal') && document.querySelector('#shell').inert")
+                assert ui.locator('.modal').is_visible()
+                assert ui.locator('.modal').evaluate('''m=>{
+                    const r=m.getBoundingClientRect(),back=m.parentElement.getBoundingClientRect();
+                    return getComputedStyle(m).color==='rgb(15, 23, 42)' && back.x===0 && back.y===0 &&
+                        back.width===innerWidth && back.height===innerHeight &&
+                        [.1,.5,.9].every(x=>[.1,.5,.9].every(y=>m.contains(document.elementFromPoint(r.x+r.width*x,r.y+r.height*y))));
+                }''')
+            ui.locator('nav [data-go="/assignments"]').click()
+            ui.locator('#sidebar-toggle').click();ui.locator('#shell.sidebar-collapsed').wait_for()
+            ui.locator('#assign-mark-late').click();assert_popup()
+            page.screenshot(path=str(ROOT/'build/popup-after.png'))
+            ui.locator('#mark-late-confirm').focus()
+            frame().evaluate("window.testModal=document.querySelector('.modal');render()")
+            assert frame().evaluate("document.querySelector('.modal')===window.testModal && document.activeElement.id==='mark-late-confirm'")
+            ui.locator('#mark-late-confirm').press('Tab')
+            assert frame().evaluate("document.activeElement.id==='filter-cancel'")
+            ui.locator('#filter-cancel').press('Escape');ui.locator('.modal').wait_for(state='detached')
+            frame().wait_for_function("!document.querySelector('#shell').inert")
+            assert not frame().evaluate("state.assignments.find(a=>a.id==='recent-overdue').finished")
+            ui.locator('#assign-mark-late').click();assert_popup();ui.locator('#mark-late-confirm').click()
+            frame().wait_for_function("state.assignments.find(a=>a.id==='recent-overdue').finished")
+            ui.locator('#sidebar-toggle').click();ui.locator('#shell:not(.sidebar-collapsed)').wait_for()
+            ui.locator('#filter-new').click();assert_popup()
+            ui.locator('#filter-name').fill('Popup regression')
+            ui.locator('[data-filter-course]').first.check()
+            ui.locator('#filter-name').focus()
+            frame().evaluate("window.testName=document.querySelector('#filter-name');testName.setSelectionRange(3,3);render()")
+            assert frame().evaluate("document.activeElement===window.testName && testName.selectionStart===3 && testName.value==='Popup regression'")
+            ui.locator('#filter-save').click();ui.locator('[data-filter-delete]').wait_for()
+            ui.locator('[data-filter-delete]').click();assert_popup();ui.locator('#filter-cancel').click()
+            frame().wait_for_function("!document.querySelector('#shell').inert")
+            assert ui.locator('[data-filter-delete]').count()==1
+            ui.locator('[data-filter-delete]').click();assert_popup();ui.locator('#filter-delete-confirm').click()
+            ui.locator('[data-filter-delete]').wait_for(state='detached')
+            frame().wait_for_function("!document.querySelector('#shell').inert")
+            print('Confirmation layering, collapsed sidebar, refresh stability, keyboard focus, cancel and confirm passed.',flush=True)
             state['grade_fail']=True;ui.locator('#refresh').click();finished()
             assert frame().evaluate('!!state.errors.grades && state.graded.some(g=>g.label==="8 / 10")')
             ui.locator('nav [data-go="/grades"]').click()
