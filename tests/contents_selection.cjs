@@ -38,8 +38,9 @@ run(`contentsCourseIds=new Set(['z'])`);
 assert(run('contentsBody()').includes('No selected items match'));
 run(`query.contents='';pageSize=2;contentsSort={key:'name',dir:1};pages['contents-selected']=99;`);
 html = run('contentsBody()');
-assert(html.includes('data-page="contents-selected:-1"'));
-assert.equal(run('pages["contents-selected"]'), 1);
+assert(!html.includes('data-page="contents-selected:-1"'));
+assert.equal(run('pages["contents-selected"]'), 0);
+for (const id of ['one','two','three']) assert(html.includes(`data-row-id="${id}"`), 'Contents ignores the smaller general list setting');
 // Explicit empty folders stay checked. Folder deselection clears nested selections.
 run(`toggleContentSelected('empty',true);toggleContentSelected('folder',true);`);
 assert(run(`folderSelected(ensureContentIndex().byId.get('empty'))`));

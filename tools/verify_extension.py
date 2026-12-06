@@ -123,7 +123,7 @@ def main():
                     const value=after.getBoundingClientRect().width/after.parentElement.getBoundingClientRect().width*100;
                     return Math.abs(before-value)<.1 && value>=59.9 && value<=80 && [...gradeMeters.values()][0].end===end;
                 }''')
-            frame().wait_for_function("()=>document.querySelector('[data-bar]').getAnimations().length===0")
+            frame().wait_for_function("()=>document.querySelector('[data-bar]').style.width==='60%' && document.querySelector('[data-bar]').getAnimations().length===0")
             assert ui.locator('[data-bar]').evaluate('(e)=>e.style.width==="60%"')
             ui.locator('nav [data-go="/home"]').click()
             ui.locator('nav [data-go="/grades"]').click()
@@ -166,6 +166,28 @@ def main():
             assert frame().evaluate('state.content_nodes.filter(n=>n.name==="Practice.pdf").every(n=>n.size_label==="2.0 KB")')
             (ROOT/'build').mkdir(exist_ok=True)
             page.screenshot(path=str(ROOT/'build/extension-preview.png'))
+            # Exercise real page buttons with folder keys containing colons.
+            frame().evaluate('''()=>{
+                window.savedPaginationNodes=state.content_nodes;
+                state.content_nodes=Array.from({length:201},(_,i)=>({id:'pagination-'+i,course_id:'_10_1',kind:'file',name:'File '+String(i).padStart(3,'0')}));
+                contentIndex=null;query.contents='';contentsMode='folder';contentsPath=['course:_10_1'];pages={};paintPage();
+            }''')
+            assert ui.locator('#contents-root .file-row').count()==100
+            assert ui.locator('#contents-root .pager').inner_text().find('1–100 of 201')>=0
+            assert ui.locator('#contents-root').evaluate('(e)=>e.querySelector(".pager").getBoundingClientRect().bottom<=e.querySelector(".file-header").getBoundingClientRect().top')
+            ui.locator('[data-page="contents-folder:course:_10_1:1"]').click()
+            assert ui.locator('#contents-root .pager').inner_text().find('101–200 of 201')>=0
+            ui.locator('[data-page="contents-folder:course:_10_1:1"]').click()
+            assert ui.locator('#contents-root .file-row').count()==1
+            assert ui.locator('[data-page="contents-folder:course:_10_1:1"]').is_disabled()
+            ui.locator('[data-page="contents-folder:course:_10_1:-1"]').click()
+            assert ui.locator('#contents-root .file-row').count()==100
+            page.screenshot(path=str(ROOT/'build/contents-pagination.png'))
+            frame().evaluate('''()=>{
+                state.content_nodes=window.savedPaginationNodes;delete window.savedPaginationNodes;
+                contentIndex=null;contentsMode='tree';contentsPath=[];pages={};query.contents='Practice.pdf';paintPage();
+            }''')
+            print('Contents 100-row pages and top Previous/Next controls passed in the browser.',flush=True)
             print('Initial crawl, session sharing, all pages, search, grades and file sizes passed.',flush=True)
             def assert_popup():
                 frame().wait_for_function("()=>document.querySelector('.modal') && document.querySelector('#shell').inert")
@@ -186,10 +208,10 @@ def main():
             ui.locator('#mark-late-confirm').press('Tab')
             assert frame().evaluate("document.activeElement.id==='filter-cancel'")
             ui.locator('#filter-cancel').press('Escape');ui.locator('.modal').wait_for(state='detached')
-            frame().wait_for_function("!document.querySelector('#shell').inert")
+            frame().wait_for_function("()=>!document.querySelector('#shell').inert")
             assert not frame().evaluate("state.assignments.find(a=>a.id==='recent-overdue').finished")
             ui.locator('#assign-mark-late').click();assert_popup();ui.locator('#mark-late-confirm').click()
-            frame().wait_for_function("state.assignments.find(a=>a.id==='recent-overdue').finished")
+            frame().wait_for_function("()=>state.assignments.find(a=>a.id==='recent-overdue').finished")
             ui.locator('#sidebar-toggle').click();ui.locator('#shell:not(.sidebar-collapsed)').wait_for()
             ui.locator('#filter-new').click();assert_popup()
             ui.locator('#filter-name').fill('Popup regression')
@@ -212,14 +234,14 @@ def main():
             frame().evaluate("window.testName=document.querySelector('#filter-name');testName.setSelectionRange(3,3);render()")
             assert frame().evaluate("document.activeElement===window.testName && testName.selectionStart===3 && testName.value==='Popup regression'")
             ui.locator('#filter-save').click();ui.locator('[data-filter-delete]').wait_for()
-            frame().wait_for_function('state.custom_filters.length===1')
+            frame().wait_for_function('()=>state.custom_filters.length===1')
             assert sorted(frame().evaluate('state.custom_filters[0].course_ids'))==['_10_1','_20_1']
             ui.locator('[data-filter-delete]').click();assert_popup();ui.locator('#filter-cancel').click()
-            frame().wait_for_function("!document.querySelector('#shell').inert")
+            frame().wait_for_function("()=>!document.querySelector('#shell').inert")
             assert ui.locator('[data-filter-delete]').count()==1
             ui.locator('[data-filter-delete]').click();assert_popup();ui.locator('#filter-delete-confirm').click()
             ui.locator('[data-filter-delete]').wait_for(state='detached')
-            frame().wait_for_function("!document.querySelector('#shell').inert")
+            frame().wait_for_function("()=>!document.querySelector('#shell').inert")
             print('Confirmation layering, collapsed sidebar, refresh stability, keyboard focus, cancel and confirm passed.',flush=True)
             state['grade_fail']=True;ui.locator('#refresh').click();finished()
             assert frame().evaluate('!!state.errors.grades && state.graded.some(g=>g.label==="8 / 10")')
@@ -304,7 +326,7 @@ def main():
             ui=page.frame_locator('#whiteboard-extension-root iframe');ui.locator('#shell').wait_for();finished()
             assert not any(path.endswith('/attachments') for path,_,_ in calls),calls
             state['user']=None;page.reload();page.locator('#whiteboard-extension-root').wait_for()
-            page.wait_for_function("document.querySelector('#whiteboard-extension-root').textContent.includes('Sign in')")
+            page.wait_for_function("()=>document.querySelector('#whiteboard-extension-root').textContent.includes('Sign in')")
             assert page.locator('#native-submit').is_visible();assert page.locator('#whiteboard-extension-root iframe').count()==0
             assert not errors,errors
             ctx.close()

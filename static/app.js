@@ -1,6 +1,7 @@
 let state = null;
 let route = "/login";
 let pageSize = 10;
+const CONTENTS_PAGE_SIZE = 100;
 let pages = {};
 let gradesSort = "deadline-desc";
 const gradeMeters = new Map();
@@ -383,7 +384,9 @@ function onClick(event) {
   }
   const pageBtn = source.closest("[data-page]");
   if (pageBtn) {
-    const [key, delta] = pageBtn.dataset.page.split(":");
+    const separator = pageBtn.dataset.page.lastIndexOf(":");
+    const key = pageBtn.dataset.page.slice(0, separator);
+    const delta = pageBtn.dataset.page.slice(separator + 1);
     pages[key] = Math.max(0, (pages[key] || 0) + Number(delta));
     if (topOf(route) === "/calendar") paintCalendarRoot();
     else if (route === "/contents") paintContentsRoot();
@@ -1798,7 +1801,7 @@ function calendarList() {
     last = item.day_label;
     return head + assignCard(item);
   }).join("");
-  return blocks + pager(key, items.length, page, size);
+  return pager(key, items.length, page, size) + blocks;
 }
 
 function monthGrid() {
@@ -2117,7 +2120,7 @@ function contentsSearchView(courses, nodes, needle) {
 function contentsResults(hits, key, emptyMessage) {
   const items = sortSearchHits(hits);
   if (!items.length) return `<p class="empty">${escapeHtml(emptyMessage)}</p>`;
-  const size = pageSize;
+  const size = CONTENTS_PAGE_SIZE;
   const page = Math.min(pages[key] || 0, Math.max(0, Math.ceil(items.length / size) - 1));
   pages[key] = page;
   const shown = items.slice(page * size, page * size + size);
@@ -2147,7 +2150,7 @@ function contentsResults(hits, key, emptyMessage) {
       ${openBtn}
     </div>`;
   }).join("");
-  return `${fileHeader(true)}${rows}${pager(key, items.length, page, size)}`;
+  return `${pager(key, items.length, page, size)}${fileHeader(true)}${rows}`;
 }
 
 function revealContent(key) {
@@ -2174,35 +2177,43 @@ function revealContent(key) {
     contentsExpanded.add(`course:${node.course_id}`);
     chain.forEach((id) => contentsExpanded.add(id));
   }
+  if (contentsMode === 'tree') {
+    const index = visibleTreeItems(shownCourses(), nodes).findIndex(item =>
+      (item.course ? `course:${item.course.id}` : item.node.id) === key);
+    if (index >= 0) pages['contents-tree'] = Math.floor(index / CONTENTS_PAGE_SIZE);
+  } else if (contentsMode === 'columns') {
+    millerColumns(contentsPath).forEach(([parentKey]) => { delete pages[`contents-col:${parentKey || 'root'}`]; });
+  }
   paintPage();
 }
 
-function treeView(courses, nodes) {
-  const size = pageSize;
-  const key = "contents-tree";
-  const page = Math.min(pages[key] || 0, Math.max(0, Math.ceil(courses.length / size) - 1));
-  pages[key] = page;
-  const shown = courses.slice(page * size, page * size + size);
-  const header = fileHeader();
-  const rows = shown.flatMap((course) => {
+function visibleTreeItems(courses, nodes) {
+  return courses.flatMap(course => {
     const courseKey = `course:${course.id}`;
-    const expanded = contentsExpanded.has(courseKey);
-    const bits = [folderRow(courseKey, course.name, 0, expanded, "—", "", true)];
-    if (expanded) bits.push(treeRows(nodes, course.id, "", 1));
-    return bits;
+    return [{course}, ...(contentsExpanded.has(courseKey) ? treeRows(nodes, course.id, "", 1) : [])];
   });
-  return header + rows.join("") + pager(key, courses.length, page, size);
+}
+
+function treeView(courses, nodes) {
+  const size = CONTENTS_PAGE_SIZE;
+  const key = "contents-tree";
+  const items = visibleTreeItems(courses, nodes);
+  const page = Math.min(pages[key] || 0, Math.max(0, Math.ceil(items.length / size) - 1));
+  pages[key] = page;
+  const rows = items.slice(page * size, page * size + size).map(({course, node, depth}) => {
+    if (course) return folderRow(`course:${course.id}`, course.name, 0, contentsExpanded.has(`course:${course.id}`), "—", "", true);
+    return node.kind === "folder"
+      ? folderRow(node.id, node.name, depth, contentsExpanded.has(node.id), "—", node.date, false, node)
+      : fileRow(node, depth);
+  });
+  return pager(key, items.length, page, size) + fileHeader() + rows.join("");
 }
 
 function treeRows(nodes, courseId, parentId, depth) {
-  return contentChildren(nodes, courseId, parentId).map((node) => {
-    if (node.kind === "folder") {
-      const expanded = contentsExpanded.has(node.id);
-      const row = folderRow(node.id, node.name, depth, expanded, "—", node.date, false, node);
-      return row + (expanded ? treeRows(nodes, courseId, node.id, depth + 1) : "");
-    }
-    return fileRow(node, depth);
-  }).join("");
+  return contentChildren(nodes, courseId, parentId).flatMap(node => [
+    {node, depth},
+    ...(node.kind === "folder" && contentsExpanded.has(node.id) ? treeRows(nodes, courseId, node.id, depth + 1) : []),
+  ]);
 }
 
 function folderView(courses, nodes) {
@@ -2215,11 +2226,11 @@ function folderView(courses, nodes) {
     return `${breadcrumb(courses, nodes)}${fileHeader()}<p class="empty">${empty}</p>`;
   }
   const key = `contents-folder:${parentKey || "root"}`;
-  const size = pageSize;
+  const size = CONTENTS_PAGE_SIZE;
   const page = Math.min(pages[key] || 0, Math.max(0, Math.ceil(items.length / size) - 1));
   pages[key] = page;
   const shown = items.slice(page * size, page * size + size);
-  return `${breadcrumb(courses, nodes)}${fileHeader()}${shown.map((item) => explorerRow(item, parentKey, true)).join("")}${pager(key, items.length, page, size)}`;
+  return `${breadcrumb(courses, nodes)}${pager(key, items.length, page, size)}${fileHeader()}${shown.map((item) => explorerRow(item, parentKey, true)).join("")}`;
 }
 
 function columnsView(courses, nodes) {
@@ -2228,17 +2239,17 @@ function columnsView(courses, nodes) {
     const items = explorerItems(courses, nodes, parentKey);
     const title = parentKey == null ? "Courses" : pathLabel(courses, nodes, parentKey);
     const key = `contents-col:${parentKey || "root"}`;
-    const size = pageSize;
+    const size = CONTENTS_PAGE_SIZE;
     const selectedIndex = items.findIndex((item) => item.key === selectedKey);
     let page = pages[key] || 0;
-    if (selectedIndex >= 0) page = Math.floor(selectedIndex / size);
+    if (!(key in pages) && selectedIndex >= 0) page = Math.floor(selectedIndex / size);
     const pageCount = Math.max(1, Math.ceil(items.length / size));
     page = Math.min(page, pageCount - 1);
     pages[key] = page;
     const shown = items.slice(page * size, page * size + size);
     const body = shown.map((item) => explorerRow(item, parentKey, false, item.key === selectedKey)).join("")
       || `<div class="muted" style="padding:12px">Empty</div>`;
-    return `<div class="column"><h4>${escapeHtml(title)}</h4><div class="body">${body}${pager(key, items.length, page, size)}</div></div>`;
+    return `<div class="column"><h4>${escapeHtml(title)}</h4>${pager(key, items.length, page, size)}<div class="body">${body}</div></div>`;
   });
   while (cols.length < 3) cols.push(`<div class="column"></div>`);
   return `${breadcrumb(courses, nodes)}<div class="columns">${cols.join("")}</div>`;
@@ -2720,7 +2731,7 @@ function settingsView() {
     </div>
     <h2 style="font-size:20px">Lists</h2>
     <div class="card">
-      <p class="muted">How many items to show at once on assignments, grades, the calendar, course pages, and Contents.</p>
+      <p class="muted">How many items to show at once on assignments, grades, and the calendar. Contents shows up to 100 rows per page in each list.</p>
       <select id="page-size">
         ${[10, 20, 50].map((size) => `<option value="${size}" ${size === pageSize ? "selected" : ""}>Show ${size} at once</option>`).join("")}
       </select>
@@ -2798,7 +2809,7 @@ function paged(key, items, renderItem) {
   pages[key] = page;
   const slice = items.slice(page * size, page * size + size);
   const cards = slice.map(renderItem).join("") || `<p class="muted">Nothing in this list.</p>`;
-  return cards + pager(key, items.length, page, size);
+  return pager(key, items.length, page, size) + cards;
 }
 
 function pager(key, total, page, size) {

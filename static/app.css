@@ -228,7 +228,8 @@ h3 { margin: 18px 0 8px; font-size: 16px; }
   .grade-row { grid-template-columns: minmax(0, 1fr) minmax(70px, 110px); gap: 8px 12px; }
   .grade-actions { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; gap: 8px 16px; }
 }
-.pager { display: flex; align-items: center; gap: 8px; }
+.pager { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 0; }
+.column > .pager { padding: 8px; border-bottom: 1px solid var(--border); }
 .score-row { display: flex; justify-content: space-between; gap: 16px; align-items: center; }
 .bar { height: 10px; background: var(--border); border-radius: 999px; overflow: hidden; margin-top: 6px; }
 .bar > span {

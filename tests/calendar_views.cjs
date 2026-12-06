@@ -20,6 +20,10 @@ state.calendar=[entry('before',2026,12,6,23,59),entry('first',2026,12,7),entry('
 `);
 const ids = () => [...run('calendarBody()').matchAll(/data-event="([^"]+)"/g)].map(m => m[1]);
 assert.deepEqual(ids(), ['first','last']);
+run('pageSize=1');
+const paginated=run('calendarBody()');
+assert(paginated.indexOf('class="pager"')<paginated.indexOf('<article'));
+run('pageSize=100');
 const weekTitle = run('periodTitle()');
 run(`click('[data-cal-mode]',{calMode:'calendar'})`);
 assert(run('calendarBody()').includes('class="week-grid"'));
