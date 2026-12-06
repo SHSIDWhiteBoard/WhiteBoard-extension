@@ -367,6 +367,7 @@ def main():
             ui.locator('#refresh').click();finished();assert not frame().evaluate('state.content_nodes.some(n=>n.name==="Changed.pdf")')
             print('Changed content, failed-scope retention and two-check removal passed.',flush=True)
             ui.locator('nav [data-go="/assignments"]').click()
+            ui.locator('[data-folder="submitted"]').wait_for()
             if not ui.get_by_role('table',name='Completed',exact=True).is_visible():ui.locator('[data-folder="submitted"]').click()
             ui.locator('.assignment-name').filter(has_text='Essay').first.click()
             ui.locator('.assignment-back').wait_for()
@@ -375,10 +376,39 @@ def main():
             assert ui.locator('.assignment-back').evaluate('(e)=>getComputedStyle(e).fontWeight==="700" && parseFloat(getComputedStyle(e).fontSize)>=16 && e.offsetHeight>=44')
             assert ui.locator('.assignment-back svg').is_visible()
             page.screenshot(path=str(ROOT/'build/assignment-back.png'))
+            page.bring_to_front()
+            worker=ctx.service_workers[0]
+            source_tab=frame().evaluate('()=>chrome.tabs.getCurrent()')
+            with ctx.expect_page() as sentinel_page:
+                sentinel=worker.evaluate("()=>chrome.tabs.create({url:'about:blank',active:false})")
+            sentinel_page.value.wait_for_load_state()
+            def wait_active(tab_id):
+                deadline=time.monotonic()+5
+                while time.monotonic()<deadline:
+                    if worker.evaluate('async id=>{await tabQueue;return (await chrome.tabs.get(id)).active}',tab_id):return
+                    page.wait_for_timeout(25)
+                raise AssertionError('Expected active tab '+str(tab_id))
             with ctx.expect_page() as opened:ui.locator('[data-open]').first.click()
             native=opened.value;native.wait_for_url('**/webapps/assignment/**');native.wait_for_load_state()
             assert native.locator('#native-submit').is_visible();assert native.locator('#whiteboard-extension-root iframe').count()==0
+            first_tab=worker.evaluate('()=>chrome.tabs.query({active:true,currentWindow:true}).then(t=>t[0])')
+            assert first_tab['windowId']==source_tab['windowId'] and first_tab['index']==source_tab['index']+1
+            # Each new link goes immediately beside WhiteBoard, even with older links open.
+            page.bring_to_front()
+            with ctx.expect_page() as opened_again:ui.locator('[data-open]').first.click()
+            newest=opened_again.value;newest.wait_for_url('**/webapps/assignment/**')
+            second_tab=worker.evaluate('()=>chrome.tabs.query({active:true,currentWindow:true}).then(t=>t[0])')
+            assert second_tab['index']==source_tab['index']+1
+            newest.close();wait_active(source_tab['id'])
+            # Reordering the older page gives control back to Chrome's normal close behavior.
+            native.bring_to_front()
+            worker.evaluate('id=>chrome.tabs.move(id,{index:-1})',first_tab['id'])
+            worker.evaluate('()=>tabQueue')
             native.close()
+            wait_active(sentinel['id'])
+            worker.evaluate('id=>chrome.tabs.remove(id)',sentinel['id'])
+            page.bring_to_front()
+            print('Links open beside WhiteBoard; closing returns to WhiteBoard unless the tab was moved.',flush=True)
             page.locator('#whiteboard-extension-root > div > button').click()
             assert page.locator('#native-submit').evaluate('(e)=>!e.inert')
             page.locator('#whiteboard-extension-root > div > button').click();ui.locator('#shell').wait_for()

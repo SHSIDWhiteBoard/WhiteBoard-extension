@@ -40,6 +40,33 @@ function keyFor(user) {
 }
 let queue = Promise.resolve();
 function serialize(fn) {const next = queue.then(fn,fn);queue = next.catch(()=>{});return next;}
+// Keep tab events ordered, including across service-worker restarts. A moved tab
+// loses its return target; shifts caused by inserting other tabs do not count.
+let tabQueue = Promise.resolve();
+function serializeTabs(fn) {const next = tabQueue.then(fn,fn);tabQueue = next.catch(()=>{});return next;}
+chrome.tabs.onActivated.addListener(info=>{
+  serializeTabs(()=>chrome.storage.session.set({['activeTab:'+info.windowId]:info.tabId}));
+});
+function forgetTabReturn(tabId) {
+  serializeTabs(()=>chrome.storage.session.remove('returnToWhiteBoard:'+tabId));
+}
+chrome.tabs.onMoved.addListener(forgetTabReturn);
+chrome.tabs.onDetached.addListener(forgetTabReturn);
+chrome.tabs.onRemoved.addListener((tabId,info)=>{
+  serializeTabs(async()=>{
+    const returnKey='returnToWhiteBoard:'+tabId,activeKey='activeTab:'+info.windowId;
+    const saved=await chrome.storage.session.get([returnKey,activeKey]);
+    await chrome.storage.session.remove(['native:'+tabId,returnKey]);
+    if(info.isWindowClosing){await chrome.storage.session.remove(activeKey);return;}
+    const parentId=saved[returnKey];
+    if(parentId===undefined||saved[activeKey]!==tabId)return;
+    try {
+      const parent=await chrome.tabs.get(parentId);
+      if(parent.windowId===info.windowId&&new URL(parent.url).origin===ORIGIN)
+        await chrome.tabs.update(parent.id,{active:true});
+    } catch { /* The original WhiteBoard tab may have closed or navigated away. */ }
+  });
+});
 async function dispatch(message,sender) {
   if (!message || JSON.stringify(message).length > 40 * 1024 * 1024) throw Error('Invalid message size.');
   if (message.type === 'ui' && ui(sender)) {
@@ -68,9 +95,11 @@ async function dispatch(message,sender) {
     if (!['https:','http:'].includes(url.protocol) || url.username || url.password || /[\x00-\x1f\\]/.test(message.url)) throw Error('Invalid link.');
     // Register the native-only tab BEFORE navigating so its content script cannot
     // replace the destination. Keep the exact URL and fragment intact.
-    const tab = await chrome.tabs.create({url:'about:blank',active:true});
-    await chrome.storage.session.set({['native:'+tab.id]:true});
-    await chrome.tabs.update(tab.id,{url:url.href});
+    const source = await chrome.tabs.get(sender.tab.id);
+    const tab = await chrome.tabs.create({url:'about:blank',active:false,
+      windowId:source.windowId,index:source.index+1});
+    await serializeTabs(()=>chrome.storage.session.set({['native:'+tab.id]:true,['returnToWhiteBoard:'+tab.id]:source.id}));
+    await chrome.tabs.update(tab.id,{url:url.href,active:true});
     return {ok:true};
   }
   if (message.type === 'mode') return (await chrome.storage.session.get('native:'+sender.tab.id))['native:'+sender.tab.id] || false;
@@ -103,7 +132,6 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   dispatch(message,sender).then(value=>reply({ok:true,value}),error=>reply({ok:false,error:error.message || 'Extension action failed.'}));
   return true;
 });
-chrome.tabs.onRemoved.addListener(tabId=>chrome.storage.session.remove('native:'+tabId));
 chrome.action.onClicked.addListener(async tab=>{
   try {
     if (new URL(tab.url).origin === ORIGIN) {await chrome.tabs.sendMessage(tab.id,{type:'show'},{frameId:0});return;}

@@ -8,18 +8,19 @@ const files = ['config','core','crawler','content','background','adapter','exten
 for (const name of files) new vm.Script(fs.readFileSync(`extension/${name}.js`, 'utf8'));
 
 async function main() {
-  const stored = {}, opened = [], forwarded = [];
+  const stored = {}, opened = [], forwarded = [], focused = [], tabEvents = {};
   const chrome = {
     runtime: {id:'fixture', getURL:path=>`chrome-extension://fixture/${path}`, onMessage:{addListener(){}}},
     storage: {session: {
-      get:async key=>({[key]:stored[key]}), set:async value=>Object.assign(stored,value),
-      remove:async key=>{delete stored[key];},
+      get:async key=>Object.fromEntries((Array.isArray(key)?key:[key]).map(k=>[k,stored[k]])), set:async value=>Object.assign(stored,value),
+      remove:async key=>{for(const k of Array.isArray(key)?key:[key])delete stored[k];},
     }},
     tabs: {
       create:async value=>{opened.push(value);return {id:42};},
-      update:async (id,value)=>{assert.equal(stored['native:'+id],true);opened.push(value);},
+      get:async id=>({id,windowId:7,index:3,url:origin+'/'}),
+      update:async (id,value)=>{if(value.url){assert.equal(stored['native:'+id],true);opened.push(value);}else focused.push(id);},
       sendMessage:async (id,value)=>{forwarded.push(value);return {ok:true};},
-      onRemoved:{addListener(){}},
+      ...Object.fromEntries(['onRemoved','onActivated','onMoved','onDetached'].map(name=>[name,{addListener(fn){tabEvents[name]=fn;}}])),
     }, action:{onClicked:{addListener(){}}},
   };
   const worker = vm.createContext({chrome, URL, WB_CONFIG:{origin}, importScripts(){}});
@@ -38,6 +39,40 @@ async function main() {
   const url=origin+'/webapps/assignment/uploadAssignment?course_id=_1_1&content_id=_2_1#attempt';
   await worker.dispatch({type:'open',url},school);
   assert.equal(opened[1].url,url);
+  assert.equal(opened[0].index,4);assert.equal(opened[0].windowId,7);
+  assert.equal(opened[0].active,false);assert.equal(opened[1].active,true);
+  assert.equal(stored['returnToWhiteBoard:42'],1);
+  const flushTabs=()=>vm.runInContext('tabQueue',worker);
+  tabEvents.onActivated({tabId:42,windowId:7});await flushTabs();
+  tabEvents.onRemoved(42,{windowId:7,isWindowClosing:false});await flushTabs();
+  assert.deepEqual(focused,[1]);assert.equal(stored['native:42'],undefined);
+  assert.equal(stored['returnToWhiteBoard:42'],undefined);
+  for(const event of ['onMoved','onDetached','background','windowClose']){
+    await worker.dispatch({type:'open',url},school);
+    tabEvents.onActivated({tabId:42,windowId:7});await flushTabs();
+    if(event==='background')tabEvents.onActivated({tabId:99,windowId:7});
+    else if(event!=='windowClose')tabEvents[event](42,{});
+    tabEvents.onRemoved(42,{windowId:7,isWindowClosing:event==='windowClose'});await flushTabs();
+    assert.deepEqual(focused,[1],event+' must not redirect focus');
+  }
+  for(const parentState of ['closed','otherWindow','navigated']){
+    await worker.dispatch({type:'open',url},school);
+    tabEvents.onActivated({tabId:42,windowId:7});await flushTabs();
+    const get=chrome.tabs.get;
+    chrome.tabs.get=async id=>{
+      if(parentState==='closed')throw Error('Tab closed');
+      return {...await get(id),...(parentState==='otherWindow'?{windowId:8}:{url:'https://elsewhere.example/'})};
+    };
+    tabEvents.onRemoved(42,{windowId:7,isWindowClosing:false});await flushTabs();
+    chrome.tabs.get=get;
+    assert.deepEqual(focused,[1],parentState+' parent must not redirect focus');
+  }
+  await worker.dispatch({type:'open',url},school);
+  tabEvents.onActivated({tabId:42,windowId:7});await flushTabs();
+  const restarted=vm.createContext({chrome,URL,WB_CONFIG:{origin},importScripts(){}});
+  vm.runInContext(fs.readFileSync('extension/background.js','utf8'),restarted);
+  tabEvents.onRemoved(42,{windowId:7,isWindowClosing:false});await vm.runInContext('tabQueue',restarted);
+  assert.deepEqual(focused,[1,1],'Return target survives a service-worker restart');
   assert.equal((await worker.dispatch({type:'lease',user:'a'},school)).acquired,true);
   await worker.dispatch({type:'release',user:'a'},school);
 
