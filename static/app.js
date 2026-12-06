@@ -1651,9 +1651,9 @@ function assignmentView(id) {
     ${assignCard(item, true)}
     <section class="card"><h3>Instructions</h3>${item.description
       ? `<div style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(item.description)}</div>`
-      : `<p class="muted">${!item.details_available && (loading || state.partial)
+      : `<p class="muted">${!item.details_available && (loading || state.job?.busy)
         ? 'Assignment details are still loading. You can open the assignment in Blackboard now.'
-        : 'No description was available in the saved course content. Open Blackboard for the full assignment.'}</p>`}</section>
+        : 'No instructions were included in the saved course content. Open Blackboard to check the full assignment.'}</p>`}</section>
     ${(item.attachments || []).length ? `<section class="card"><h3>Files and links</h3><ul>${item.attachments.map(file =>
       `<li><button class="text-btn" data-open="${escapeAttr(file.url)}" data-title="${escapeAttr(file.name)}">${openSvg()} ${escapeHtml(file.name)}</button></li>`).join('')}</ul></section>` : ''}`;
 }
