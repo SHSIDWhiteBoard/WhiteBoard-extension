@@ -128,12 +128,29 @@ globalThis.WBCrawler = class {
   }
   async run({full=false,retry_failed=false}={}){
     this.model.errors={};
+    this.inventories=new Map();
     if(!retry_failed){
       const u=encodeURIComponent(this.user),membership=await this.firstList([
         `/learn/api/v1/users/${u}/memberships?expand=course`,`/learn/api/public/v1/users/${u}/courses`, '/learn/api/v1/users/me/memberships?expand=course']);
       if(!membership?.complete)throw Error(membership?.reason||'Could not load courses.');
-      this.model.courses=WBCore.courseList(membership.items);const ids=new Set(this.model.courses.map(c=>c.id));
+      const enrolled=WBCore.courseList(membership.items),cutoff=WBCore.yearAgo();
+      this.stage('course_activity','Checking courses for material from the past year…',.1);
+      const active=await this.parallel(enrolled,async course=>{
+        let inv;
+        try{inv=await this.inventory(course);}catch(error){if(error.auth||this.cancelled)throw error;return course;}
+        this.inventories.set(course.id,inv);
+        const dates=inv.items.map(WBCore.modified),latest=inv.items.length?Math.max(...dates):course.activity;
+        // Missing dates or transport failures cannot prove inactivity. Explicitly
+        // denied folders have no material available to this student. Last access
+        // is ignored: opening an old course does not add new material.
+        if((inv.activity_complete??inv.complete)&&dates.every(Boolean)&&latest>0&&latest<cutoff)return null;
+        return {...course,activity:latest};
+      },6);
+      this.model.courses=active.filter(Boolean);const ids=new Set(this.model.courses.map(c=>c.id));
+      const excluded=new Set(enrolled.filter(c=>!ids.has(c.id)).map(c=>c.id));
       this.model.nodes=(this.model.nodes||[]).filter(n=>ids.has(n.course_id));
+      this.model.grades=(this.model.grades||[]).filter(g=>ids.has(g.course_id));
+      this.model.cache=Object.fromEntries(Object.entries(this.model.cache||{}).filter(([id])=>ids.has(id)));
       const start=encodeURIComponent(new Date(Date.now()-186*86400000).toISOString()),end=encodeURIComponent(new Date(Date.now()+366*86400000).toISOString());
       const calendars=await this.parallel([
         `/learn/api/v1/calendars/dueDateCalendarItems?startDate=${start}&endDate=${end}`,
@@ -142,7 +159,7 @@ globalThis.WBCrawler = class {
       const good=calendars.filter(r=>r.status===200&&WBCore.rows(r.data));
       if(good.length){const all=good.flatMap(r=>WBCore.calendar(r.data,this.model.courses,this.origin));this.model.deadlines=[...new Map(all.map(d=>[d.course_id+':'+d.id,d])).values()];}
       else this.model.errors.calendar='Calendar could not be refreshed; previously saved dates are shown.';
-      this.model.deadlines=WBCore.classify(this.model.deadlines||[],this.model.nodes||[]);
+      this.model.deadlines=WBCore.classify((this.model.deadlines||[]).filter(d=>!excluded.has(d.course_id)),this.model.nodes||[],this.model.cache);
       this.stage('deadlines','Deadlines ready. Checking grades and course files…',.2);await this.save();
       const grades=await this.parallel(this.model.courses,async c=>{
         const path='/webapps/bb-mygrades-BBLEARN/myGrades?course_id='+encodeURIComponent(c.id)+'&stream_name=mygrades&is_stream=false',page=await this.request(path,{json:false});
@@ -178,15 +195,16 @@ globalThis.WBCrawler = class {
     },8);
     await this.verify();this.model.files_indexed=true;
     if(!retry_failed)this.model.fetched_at=Date.now()/1000;
-    this.model.deadlines=WBCore.classify(this.model.deadlines||[],this.model.nodes);
-    await this.save();this.stage('complete',Object.values(this.model.cache).some(c=>!c.complete)?'Refresh finished; some courses need attention.':'Refresh complete.',1);
+    this.model.deadlines=WBCore.classify(this.model.deadlines||[],this.model.nodes,this.model.cache);
+    await this.save();this.stage('complete',Object.values(this.model.cache).some(c=>!c.complete)||Object.keys(this.model.grade_errors||{}).length?'Refresh finished; some courses need attention.':'Refresh complete.',1);
   }
-  async course(course,full,retry){
-    const cid=course.id,id=encodeURIComponent(cid),base=`/learn/api/public/v1/courses/${id}/contents`,old=this.model.cache[cid]||{records:{}};
+  async inventory(course){
+    const id=encodeURIComponent(course.id),base=`/learn/api/public/v1/courses/${id}/contents`;
     let inv=await this.listing(base+'?recursive=true&limit=200');
     if(!inv.complete){
       inv=await this.firstList([base+'?limit=200',`/learn/api/v1/courses/${id}/contents?limit=200`]);
     }
+    inv.activity_complete=inv.complete;
     // Some Learn versions accept recursive=true but still return only the root.
     // Always verify folder inventories before treating missing children as removed.
     {
@@ -194,10 +212,18 @@ globalThis.WBCrawler = class {
       while(queue.length&&seen.size<500&&inv.items.length<5000){
         const parent=queue.shift();if(seen.has(parent))continue;seen.add(parent);
         const children=await this.firstList([base+'/'+encodeURIComponent(parent)+'/children?limit=200',`/learn/api/v1/courses/${id}/contents/${encodeURIComponent(parent)}/children?limit=200`]);
-        if(!children.complete){inv.complete=false;inv.reason=children.reason;}
+        if(!children.complete){
+          inv.complete=false;inv.reason=children.reason;
+          if(children.items.length||children.reason!=='Blackboard denied access to this section.')inv.activity_complete=false;
+        }
         for(const child of children.items){if(known.has(child.id))continue;known.add(child.id);child.parentId||=parent;inv.items.push(child);if(child.hasChildren||/folder|lesson/.test(WBCore.handler(child)))queue.push(child.id);}
-      }if(queue.length||inv.items.length>=5000){inv.complete=false;inv.reason='Course exceeds the crawl limit.';}
+      }if(queue.length||inv.items.length>=5000){inv.complete=false;inv.activity_complete=false;inv.reason='Course exceeds the crawl limit.';}
     }
+    return inv;
+  }
+  async course(course,full,retry){
+    const cid=course.id,id=encodeURIComponent(cid),base=`/learn/api/public/v1/courses/${id}/contents`,old=this.model.cache[cid]||{records:{}};
+    const inv=this.inventories?.get(cid)||await this.inventory(course);
     const records=structuredClone(old.records||{}),seen=new Set(),reasons=inv.complete?[]:[inv.reason];let complete=inv.complete;
     for(const raw of inv.items){
       this.check();const iid=String(raw.id),previous=records[iid],rev=WBCore.revision(raw);seen.add(iid);
@@ -225,9 +251,9 @@ globalThis.WBCrawler = class {
     }
     if(complete){for(const iid of Object.keys(records)){if(seen.has(iid))continue;records[iid].missing=(records[iid].missing||0)+1;if(records[iid].missing>=2){delete records[iid];this.model.stats.removed++;}else this.model.stats.pending_removal++;}}
     else for(const [iid,prior] of Object.entries(old.records||{}))if(records[iid])records[iid].missing=prior.missing||0;
-    this.model.cache[cid]={records,complete,reasons:[...new Set(reasons)],checked:Date.now()};
+    this.model.cache[cid]={records,complete,inventory_complete:inv.complete,reasons:[...new Set(reasons)],checked:Date.now()};
     this.model.nodes=this.model.nodes.filter(n=>n.course_id!==cid).concat(Object.values(records).flatMap(r=>r.nodes));
-    this.model.deadlines=WBCore.classify(this.model.deadlines||[],this.model.nodes);
+    this.model.deadlines=WBCore.classify(this.model.deadlines||[],this.model.nodes,this.model.cache);
   }
   state(){const result=WBCore.presentation(this.model,this.settings,this.job,this.origin);result.auth_required=!!this.job.auth_required;return result;}
   async action(path,body){

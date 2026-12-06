@@ -15,6 +15,8 @@ globalThis.WBCore = (()=>{
   }
   const stamp=value=>{if(!value)return 0;const n=typeof value==='number'?(value<1e12?value*1000:value):Date.parse(value);return Number.isFinite(n)?Math.floor(n/1000):0;};
   const date=ts=>ts?new Date(ts*1000).toLocaleString():'No date';
+  const yearAgo=(now=Date.now())=>{const d=new Date(now);d.setUTCFullYear(d.getUTCFullYear()-1);return d.getTime()/1000;};
+  const modified=raw=>Math.max(...['modified','modifiedDate','created','createdDate','lastUpdated'].map(k=>stamp(raw?.[k])));
   const handler=raw=>String(typeof raw?.contentHandler==='object'?raw.contentHandler.id||'':raw?.contentHandler||'');
   const isWork=(url,type='')=>/assignment|assessment|asmt|forumlink|test-link/i.test(type)||/\/webapps\/(assignment|assessment)|\/assessment\/|\/discussionboard\//i.test(url||'');
   const revision=raw=>raw.modified?[raw.modified,raw.parentId||'',raw.created||'',!!raw.hasChildren]:null;
@@ -36,8 +38,8 @@ globalThis.WBCore = (()=>{
   }
   function decodeName(url){try{return decodeURIComponent(new URL(url).pathname.split('/').pop());}catch{return '';}}
   function courseList(payload){return (rows(payload)||[]).map((raw,i)=>{
-    const c=raw.course||raw,id=String(pick(c,'id','courseId','uuid')||raw.courseId||'');
-    return {id,name:String(pick(c,'name','displayName','courseName')||'Untitled course'),term:typeof c.term==='object'?c.term.name||'':c.term||'',instructor:typeof c.instructor==='string'?c.instructor:'',activity:stamp(pick(c,'lastAccessed','modified')),ink:colors[i%colors.length],fill:colors[i%colors.length]+'15'};
+    const c=raw.course||raw,id=String((raw.course?pick(c,'id','courseId','uuid'):pick(raw,'courseId','id','uuid'))||'');
+    return {id,name:String(pick(c,'name','displayName','courseName')||'Untitled course'),term:typeof c.term==='object'?c.term.name||'':c.term||'',instructor:typeof c.instructor==='string'?c.instructor:'',activity:modified(c),ink:colors[i%colors.length],fill:colors[i%colors.length]+'15'};
   }).filter(c=>c.id);}
   function launch(origin,cid,iid,type='',explicit=''){
     const safe=safeURL(explicit,origin);if(safe&&!/\/learn\/api\//.test(safe))return safe;
@@ -120,13 +122,14 @@ globalThis.WBCore = (()=>{
       const c=byId.get(row.course_id)||{},d=row.ts?new Date(row.ts*1000):null,days=(row.ts-now)/86400;
       const grade=(model.grades||[]).find(g=>g.course_id===row.course_id&&(g.assignment_id&&g.assignment_id===row.content_id||g.title.toLowerCase()===row.title.toLowerCase()));
       const confirmed=row.kind==='assignment'&&grade&&!/^(not graded|in progress|[-—]+|n\/a|未提交|未评分|)$/i.test(grade.label);
-      const base=confirmed?'submitted':row.status||'todo',manual=marked.has(row.id),status=manual?'submitted':base;
+      const auto_completed=row.kind==='assignment'&&row.ts>0&&row.ts<yearAgo();
+      const base=confirmed?'submitted':row.status||'todo',manual=marked.has(row.id)||auto_completed,status=manual?'submitted':base;
       return {...row,course:c.name||'',fill:c.fill||'#f1f5f9',ink:c.ink||'#2563eb',border:palette[days<0?'overdue':days<1?'today':days<3?'soon':days<7?'week':'later'],
         when:date(row.ts),when_date:d?d.toLocaleDateString():'No date',day:d?`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`:'',
         day_label:d?d.toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'}):'',iso:d?d.toISOString():'',time:d?d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'}):'',all_day:d?d.getHours()===0&&d.getMinutes()===0:false,
-        assignment_id:row.kind==='assignment'?row.id:'',status,base_status:base,manual,ignored:ignored.has(row.id),finished:status==='submitted',countdown:'',submitted_ts:0,details_available:!!row.description||!!row.attachments?.length};
+        assignment_id:row.kind==='assignment'?row.id:'',status,base_status:base,manual,auto_completed,ignored:ignored.has(row.id),finished:status==='submitted',countdown:'',submitted_ts:0,details_available:!!row.description||!!row.attachments?.length};
     };
-    const calendar=classify(model.deadlines||[],model.nodes||[]).map(decorate),assignments=calendar.filter(r=>r.kind==='assignment');
+    const calendar=classify(model.deadlines||[],model.nodes||[],model.cache).map(decorate),assignments=calendar.filter(r=>r.kind==='assignment');
     const grades=(model.grades||[]).map(g=>{
       const c=byId.get(g.course_id)||{},a=assignments.find(a=>a.course_id===g.course_id&&(a.content_id===g.assignment_id&&g.assignment_id||a.title.toLowerCase()===g.title.toLowerCase()));
       return {...g,course:c.name||'',fill:c.fill,ink:c.ink,url:a?.url||g.url,open_label:a?'Open in Blackboard':'Open course grades',deadline_ts:a?.ts||0,deadline:a?.ts?'Due '+date(a.ts):'Deadline unavailable',due:g.posted?'Posted '+date(g.posted):'Posted date unavailable'};
@@ -141,6 +144,6 @@ globalThis.WBCore = (()=>{
       content_health:{complete:!!model.files_indexed&&!failed.length,stats:{...model.stats,incomplete_courses:failed.length,unknown_sizes:nodes.filter(n=>n.kind==='file'&&n.size==null).length},courses:failed},content_notice:job.busy?'Saved links remain available while Blackboard is checked for changes.':failed.length?'Some course sections could not be verified. Saved files were retained.':'',
       errors:model.errors||{},deadline_colors:palette,google:{signed_in:false,sync_enabled:false,status:''},build:{version:WB_CONFIG.version,revision:'extension-preview',platform:'Chrome extension'},job};
   }
-  return {pick,rows,safeURL,stamp,date,handler,isWork,revision,textHTML,resources,courseList,launch,calendar,node,attachment,grades,htmlGrades,classify,presentation};
+  return {pick,rows,safeURL,stamp,date,yearAgo,modified,handler,isWork,revision,textHTML,resources,courseList,launch,calendar,node,attachment,grades,htmlGrades,classify,presentation};
 })();
 if(typeof module!=='undefined')module.exports=WBCore;

@@ -48,6 +48,40 @@ async function main() {
   assert.equal(core.safeURL('javascript:alert(1)',origin),'');
   assert.equal(core.safeURL('/rubric.pdf#page=2',origin),origin+'/rubric.pdf#page=2');
   assert.equal(core.revision({title:'no revision'}),null);
+  const now=Date.now(),cutoff=core.yearAgo(now);
+  const old={id:'old',course_id:'math',content_id:'old',title:'Old assignment',kind:'assignment',ts:cutoff-1,status:'todo'};
+  const current={...old,id:'current',ts:now/1000};
+  let view=core.presentation({courses:[],deadlines:[old,current,{...old,id:'undated',ts:0}],grades:[],nodes:[]},{},{},origin);
+  assert.equal(view.assignments[0].finished,true);
+  assert.equal(view.assignments[0].auto_completed,true);
+  assert.equal(view.assignments[0].manual,true); // Must say locally done, not submitted on Blackboard.
+  assert.equal(view.assignments[1].finished,false);
+  assert.equal(view.assignments[2].finished,false);
+  assert(!view.home_due.some(d=>d.id==='old'));
+  assert.equal(old.status,'todo'); // No remote submission or mutation of submission evidence.
+  assert.equal(core.courseList([{id:'membership-id',courseId:'math',modifiedDate:'2020-01-01',lastAccessDate:new Date().toISOString()}])[0].id,'math');
+  // Only inventory metadata is read for old courses. Nested recent content,
+  // unknown dates and failed inventories must not be discarded.
+  const recent=new Date(now).toISOString(),ancient='2020-01-01T00:00:00Z';
+  const ids=['old','current','nested','unknown','failed','empty','locked'];
+  const activity=new Engine(origin,async()=>({}));
+  activity.user='a';activity.started=performance.now();activity.save=async()=>{};activity.verify=async()=>{};
+  activity.model.nodes=[{id:'stale',course_id:'old',kind:'link'}];
+  activity.model.grades=[{id:'stale',course_id:'old'}];activity.model.cache={old:{records:{}}};
+  activity.firstList=async paths=>({complete:true,items:paths[0].includes('gradebook')?[]:ids.map(id=>({id:'membership-'+id,course:{id,name:id,modifiedDate:ancient},lastAccessDate:recent}))});
+  let revived=false;
+  activity.inventory=async c=>({complete:!['failed','locked'].includes(c.id),activity_complete:c.id==='locked'?true:undefined,items:c.id==='empty'?[]:c.id==='nested'?[{modified:ancient},{modified:recent}]:[{modified:c.id==='unknown'?null:c.id==='current'||c.id==='old'&&revived?recent:ancient}]});
+  activity.request=async path=>({status:path.includes('myGrades')?404:200,data:[]});
+  const gradeCalls=[],contentCalls=[];
+  activity.courseGrades=async c=>{gradeCalls.push(c.id);return [];};
+  activity.course=async c=>{contentCalls.push(c.id);};
+  await activity.run();
+  assert.deepEqual(Array.from(activity.model.courses,c=>c.id),['current','nested','unknown','failed']);
+  assert(!gradeCalls.includes('old')&&!contentCalls.includes('old'));
+  assert.equal(activity.model.nodes.length,0);assert.equal(activity.model.grades.length,0);
+  assert.equal(activity.model.cache.old,undefined);
+  revived=true;await activity.run();assert(activity.model.courses.some(c=>c.id==='old'));
+
   const calls=[];let finish;
   const engine=new Engine(origin,async message=>{calls.push(message.type);return {acquired:true};});
   engine.user='a';engine.identity=async()=>({id:'a'});
