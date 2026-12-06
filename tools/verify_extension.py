@@ -133,10 +133,26 @@ def main():
             ui.locator('#filter-new').click();assert_popup()
             ui.locator('#filter-name').fill('Popup regression')
             ui.locator('[data-filter-course]').first.check()
+            ui.locator('#filter-course-search').fill(' ENGLISH ')
+            assert ui.locator('[data-filter-course]').count()==1
+            assert ui.locator('[data-filter-course]').get_attribute('data-filter-course')=='_20_1'
+            ui.locator('[data-filter-course]').check()
+            ui.locator('#filter-course-search').fill('No matching course')
+            assert 'No courses match your search.' in ui.locator('#filter-course-list').inner_text()
+            assert ui.locator('[data-filter-course]').count()==0
+            frame().evaluate('render()')
+            assert ui.locator('#filter-course-search').input_value()=='No matching course'
+            assert frame().evaluate("document.activeElement.id==='filter-course-search'")
+            ui.locator('#filter-course-search').fill('')
+            assert ui.locator('[data-filter-course]:checked').count()==2
+            page.screenshot(path=str(ROOT/'build/filter-course-search.png'))
+            ui.locator('#filter-course-search').fill('English')
             ui.locator('#filter-name').focus()
             frame().evaluate("window.testName=document.querySelector('#filter-name');testName.setSelectionRange(3,3);render()")
             assert frame().evaluate("document.activeElement===window.testName && testName.selectionStart===3 && testName.value==='Popup regression'")
             ui.locator('#filter-save').click();ui.locator('[data-filter-delete]').wait_for()
+            frame().wait_for_function('state.custom_filters.length===1')
+            assert sorted(frame().evaluate('state.custom_filters[0].course_ids'))==['_10_1','_20_1']
             ui.locator('[data-filter-delete]').click();assert_popup();ui.locator('#filter-cancel').click()
             frame().wait_for_function("!document.querySelector('#shell').inert")
             assert ui.locator('[data-filter-delete]').count()==1

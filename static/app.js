@@ -402,7 +402,7 @@ function onClick(event) {
     return;
   }
   if (source.closest("#filter-new")) {
-    filterDialog = { kind: "new", name: "", selected: new Set(), error: "" };
+    filterDialog = { kind: "new", name: "", search: "", selected: new Set(), error: "" };
     paintFilterDialog();
     return;
   }
@@ -720,6 +720,12 @@ function onInput(event) {
   }
   if (event.target.id === "filter-name" && filterDialog) {
     filterDialog.name = event.target.value;
+  }
+  if (event.target.id === "filter-course-search" && filterDialog?.kind === "new") {
+    filterDialog.search = event.target.value;
+    const list = document.getElementById('filter-course-list');
+    if (list) { list.innerHTML = filterCourseChoices(); list.scrollTop = 0; }
+    return;
   }
   if (event.target.id === "list-search") {
     const key = event.target.dataset.key;
@@ -1184,6 +1190,15 @@ function paintFilterDialog() {
   host.innerHTML = filterDialog ? filterModal() : "";
 }
 
+function filterCourseChoices() {
+  const courses = state.courses || [], needle = (filterDialog.search || '').trim().toLowerCase();
+  const matches = courses.filter(course => `${course.name} ${course.term || ''}`.toLowerCase().includes(needle));
+  return matches.map(course => `<label class="check">
+    <input type="checkbox" data-filter-course="${escapeAttr(course.id)}" ${filterDialog.selected.has(course.id) ? 'checked' : ''} />
+    <span>${escapeHtml(course.name)}</span>
+  </label>`).join('') || `<p class="muted" role="status">${courses.length ? 'No courses match your search.' : 'No courses available.'}</p>`;
+}
+
 function filterModal() {
   if (filterDialog.kind === "late") {
     const count = filterDialog.count || 0;
@@ -1207,16 +1222,14 @@ function filterModal() {
       </div>
     </div></div>`;
   }
-  const boxes = (state.courses || []).map((course) => `<label class="check">
-      <input type="checkbox" data-filter-course="${escapeAttr(course.id)}" ${filterDialog.selected.has(course.id) ? "checked" : ""} />
-      <span>${escapeHtml(course.name)}</span>
-    </label>`).join("");
   return `<div class="modal-back"><div class="modal" role="dialog" aria-modal="true">
     <h3>New course filter</h3>
     <p class="muted">Only the courses you check appear in the left list when this filter is on. Assignments and deadlines from other courses still show until you hide them.</p>
     <label>Filter name</label>
     <input id="filter-name" type="text" value="${escapeAttr(filterDialog.name || "")}" />
-    <div class="filter-courses">${boxes || `<p class="muted">Sign in to choose courses.</p>`}</div>
+    <label for="filter-course-search">Search courses</label>
+    <input id="filter-course-search" class="search" type="search" placeholder="Search course names or terms" aria-controls="filter-course-list" value="${escapeAttr(filterDialog.search || '')}" />
+    <div class="filter-courses" id="filter-course-list">${filterCourseChoices()}</div>
     <p class="warn" id="filter-error">${escapeHtml(filterDialog.error || "")}</p>
     <div class="row">
       <button class="text-btn" id="filter-cancel" type="button">Cancel</button>
