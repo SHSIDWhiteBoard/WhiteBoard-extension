@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
+    subprocess.run([sys.executable, 'tools/update_directory_docs.py', '--check'], cwd=ROOT, check=True)
     subprocess.run([sys.executable, 'tools/build_extension.py'], cwd=ROOT, check=True)
     output = ROOT / 'dist/WhiteBoard-extension'
     with zipfile.ZipFile(output.with_suffix('.zip')) as archive:

@@ -63,3 +63,26 @@ differ; a different origin may need additional parsing and route support.
 
 See [source provenance](UPSTREAM.md) for the extraction revision. The desktop app
 and its native installers are maintained separately.
+
+<!-- BEGIN DIRECTORY GUIDE -->
+## Directory guide
+
+Standalone WhiteBoard Chrome extension, shared interface, tests, and build tools.
+
+These guides describe maintained Git files. Generated builds, environments, caches, private credentials, and opaque design-bundle internals are excluded. See [maintenance rules](docs/development/release-tips.md) for maintenance instructions.
+
+| Entry | Purpose |
+| --- | --- |
+| [.github/](.github/README.md) | GitHub automation configuration. |
+| [docs/](docs/README.md) | Extension installation, privacy, and development documentation. |
+| [extension/](extension/README.md) | Manifest V3 scripts, browser crawler, storage worker, and interface adapter. |
+| [static/](static/README.md) | Dashboard interface assets bundled with the extension. |
+| [tests/](tests/README.md) | Synthetic JavaScript regression checks for extension behavior and interface state. |
+| [tools/](tools/README.md) | Extension building, regression checks, browser verification, and directory documentation. |
+| [.gitattributes](.gitattributes) | Git attributes controlling text handling and line endings. |
+| [.gitignore](.gitignore) | Excludes local credentials, generated output, environments, and caches from Git. |
+| [AGENTS.md](AGENTS.md) | Repository housekeeping and persistent instructions for coding agents. |
+| [README.md](README.md) | Directory purpose, maintained-entry inventory, and usage instructions. |
+| [requirements-test.txt](requirements-test.txt) | Dependencies for synthetic browser verification. |
+| [UPSTREAM.md](UPSTREAM.md) | Source provenance and extraction revision. |
+<!-- END DIRECTORY GUIDE -->
