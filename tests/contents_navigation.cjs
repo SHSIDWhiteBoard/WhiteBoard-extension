@@ -1,0 +1,23 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const c=vm.createContext({window:{},document:{},location:{hash:''},console,setTimeout,clearTimeout,Date});
+vm.runInContext(fs.readFileSync('static/app.js','utf8').replace(/boot\(\);/,''),c);
+vm.runInContext(`state={content_nodes:[{id:'folder',course_id:'c',kind:'folder',name:'Folder'}]};paintPage=()=>{};
+contentsOpenFolder(null,'course:c');contentsOpenFolder('course:c','folder');contentsBack();`,c);
+assert.equal(vm.runInContext('contentsPath.join(",")',c),'course:c');
+vm.runInContext(`contentsBack()`,c);
+assert.equal(vm.runInContext('contentsPath.length',c),0);
+vm.runInContext(`query.contents='notes';contentsCourseMode='include';contentsCourseIds=new Set(['c']);pages['contents-search']=2;revealContent('folder');contentsBack()`,c);
+assert.equal(vm.runInContext('query.contents',c),'notes');
+assert.equal(vm.runInContext('pages["contents-search"]',c),2);
+assert(vm.runInContext('contentsCourseIds.has("c")',c));
+console.log('Contents history: nested folders and search/filter/page restoration passed.');
+vm.runInContext(`
+route='/contents';state.content_nodes=[{id:'pdf',kind:'file',name:'Practice.pdf',url:'https://school.example/file'}];opened=[];openUrl=(...args)=>opened.push(args);
+row={dataset:{rowId:'pdf'}};target={closest:selector=>selector.startsWith('#contents-root')?row:null};
+onContentsDoubleClick({target});
+`,c);
+assert.equal(vm.runInContext('opened.length',c),1);
+assert.equal(vm.runInContext('opened[0][2]',c),'pdf');
+vm.runInContext(`onContentsDoubleClick({target,shiftKey:true});onContentsDoubleClick({target:{closest:()=>({})}});state.content_nodes[0].kind='folder';onContentsDoubleClick({target});`,c);
+assert.equal(vm.runInContext('opened.length',c),1);
+console.log('Contents opening: double-click files, ignore controls/modifiers/folders passed.');

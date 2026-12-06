@@ -1,0 +1,26 @@
+# Local build and browser test output
+dist/
+build/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+node_modules/
+playwright-report/
+test-results/
+*.log
+# Personal account data must never be committed
+credentials*.txt
+authid.txt
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*storage_state*.json
+snapshot.json
+settings.json
+cookies.json
+.DS_Store
+Thumbs.db

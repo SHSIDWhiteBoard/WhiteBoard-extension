@@ -1,0 +1,35 @@
+name: Build and test Chrome extension
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extension:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build and run regressions
+        run: python tools/test.py
+      - name: Install browser test dependencies
+        run: |
+          python -m pip install -r requirements-test.txt
+          python -m playwright install --with-deps chromium
+      - name: Test actual extension in disposable Chromium
+        run: python tools/verify_extension.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WhiteBoard-Chrome-extension
+          path: dist/WhiteBoard-extension.zip
+          if-no-files-found: error
