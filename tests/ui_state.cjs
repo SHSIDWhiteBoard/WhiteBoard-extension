@@ -139,3 +139,47 @@ assert.equal(vm.runInContext('eventNode.removed',c),true);
 assert.equal(vm.runInContext('emptyNode.hidden',c),false);
 assert.equal(vm.runInContext('state.home_due.length',c),4);
 console.log('UI regression: events disappear at their planned time without deleting calendar data or overdue assignments.');
+
+vm.runInContext(`
+state={assignment_history:'off',assignments:[
+ {id:'a',title:'Zulu',course:'Alpha',course_id:'a',ts:10,when:'10 Jan',status:'submitted',manual:true,url:'https://school.example/work?a=1&b=2'},
+ {id:'b',title:'Alpha <one>',course:'Zulu',course_id:'b',ts:20,when:'20 Jan',status:'submitted'},
+ {id:'c',title:'Middle',course:'Beta',course_id:'c',ts:0,status:'submitted'},
+ {id:'todo',title:'Still to do',course_id:'a',status:'todo'},
+ {id:'ignored',title:'Ignored',course_id:'a',status:'submitted',ignored:true},
+ {id:'hidden',title:'Filtered',course_id:'hidden',status:'submitted'}
+]};
+manualMarks.clear();query.assignments='';inActiveFilter=id=>id!=='hidden';
+route='/assignments';openFolders.submitted=true;selectMode=true;selectedAssignments=new Set(['a']);pageSize=2;
+document.querySelector=()=>({focus(){}});
+`,c);
+for (const [key,dir,expected] of [
+ ['name',1,'b,c,a'],['name',-1,'a,c,b'],['course',1,'a,c,b'],['course',-1,'b,c,a'],['date',1,'a,b,c'],['date',-1,'b,a,c'],
+]) {
+ vm.runInContext(`completedSort={key:'${key}',dir:${dir}}`,c);
+ assert.equal(vm.runInContext('sortCompletedAssignments(state.assignments.slice(0,3)).map(a=>a.id).join(",")',c),expected);
+ assert.equal(vm.runInContext('state.assignments.slice(0,3).map(a=>a.id).join(",")',c),'a,b,c');
+}
+let completed=vm.runInContext('completedAssignments(assignmentItems("submitted"))',c);
+assert(completed.includes('Alpha &lt;one&gt;'));
+assert(!completed.includes('Still to do')&&!completed.includes('Filtered')&&!completed.includes('Ignored'));
+assert(completed.includes('data-assign-select="a" aria-label="Select Zulu" checked'));
+assert(completed.includes('data-assign-undo="a"')&&!completed.includes('data-assign-undo="b"'));
+assert(completed.includes('data-assign-ignore="b"')&&completed.includes('data-go="/assignments/b"'));
+assert(completed.includes('data-open="https://school.example/work?a=1&amp;b=2"'));
+assert(completed.indexOf('class="pager"')<completed.indexOf('<table'));
+vm.runInContext(`pages.submitted=1`,c);
+assert(vm.runInContext('completedAssignments(assignmentItems("submitted"))',c).includes('No date'));
+vm.runInContext(`
+paintListRoot=()=>{};
+const sortTarget={dataset:{completedSort:'name'},closest:s=>s==='[data-completed-sort]'?sortTarget:null};
+onClick({target:sortTarget});
+`,c);
+assert.equal(vm.runInContext('pages.submitted',c),0);
+assert.equal(vm.runInContext('completedSort.dir',c),1);
+vm.runInContext('onClick({target:sortTarget})',c);
+assert.equal(vm.runInContext('completedSort.dir',c),-1);
+vm.runInContext(`query.assignments='Alpha <one>'`,c);
+completed=vm.runInContext('completedAssignments(assignmentItems("submitted"))',c);
+assert(completed.includes('Alpha &lt;one&gt;')&&!completed.includes('data-go="/assignments/a"'));
+console.log('Completed assignments: six sort orders, undated items, escaped rows, actions, selection, filters and top pagination passed.');

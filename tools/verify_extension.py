@@ -98,6 +98,23 @@ def main():
             assert page.locator('#native-submit').evaluate('(e)=>e.inert || e.closest("[inert]")!==null')
             assert frame().evaluate('state.graded.some(g=>g.label==="8 / 10")')
             assert frame().evaluate('state.assignments[0].status==="submitted"')
+            ui.locator('nav [data-go="/assignments"]').click()
+            ui.locator('[data-folder="submitted"]').click()
+            assert ui.locator('.completed-table tbody tr').count()==2
+            ui.locator('[data-completed-sort="name"]').click()
+            assert ui.locator('.completed-name').first.inner_text()=='Essay'
+            ui.locator('[data-completed-sort="name"]').click()
+            assert ui.locator('.completed-name').first.inner_text()=='Old work'
+            ui.locator('[data-completed-sort="date"]').click()
+            assert ui.locator('.completed-name').first.inner_text()=='Old work'
+            ui.locator('[data-completed-sort="date"]').click()
+            assert ui.locator('.completed-name').first.inner_text()=='Essay'
+            assert ui.locator('th[aria-sort="descending"]').inner_text()=='Due date ↓'
+            ui.locator('.completed-table').screenshot(path=str(ROOT/'build/completed-assignments.png'))
+            ui.locator('.completed-name').first.click()
+            ui.locator('.assignment-back').click()
+            assert ui.locator('.completed-table').is_visible()
+            print('Completed assignment table, sortable headers and detail navigation passed.',flush=True)
             for route in ['/assignments','/calendar','/grades','/contents','/settings','/home']:
                 ui.locator('nav [data-go="'+route+'"]').click();assert ui.locator('#page-body').inner_text().strip()
             ui.locator('nav [data-go="/grades"]').click()
@@ -301,8 +318,8 @@ def main():
             ui.locator('#refresh').click();finished();assert not frame().evaluate('state.content_nodes.some(n=>n.name==="Changed.pdf")')
             print('Changed content, failed-scope retention and two-check removal passed.',flush=True)
             ui.locator('nav [data-go="/assignments"]').click()
-            ui.locator('[data-folder="submitted"]').click()
-            ui.locator('article[data-go]').filter(has_text='Essay').first.click()
+            if not ui.locator('.completed-table').is_visible():ui.locator('[data-folder="submitted"]').click()
+            ui.locator('.completed-name').filter(has_text='Essay').first.click()
             assert 'Explain your reasoning.' in ui.locator('#page-body').inner_text()
             assert 'Rubric' in ui.locator('#page-body').inner_text()
             assert ui.locator('.assignment-back').evaluate('(e)=>getComputedStyle(e).fontWeight==="700" && parseFloat(getComputedStyle(e).fontSize)>=16 && e.offsetHeight>=44')
