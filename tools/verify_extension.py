@@ -103,6 +103,32 @@ def main():
             ui.locator('nav [data-go="/grades"]').click()
             assert frame().evaluate('state.score_lines.length')==1
             assert frame().evaluate('state.score_lines[0].percent')==80
+            assert ui.locator('[data-bar]').evaluate('(e)=>e.style.width==="80%" && e.getAnimations().length===0')
+            for _ in range(3):
+                frame().evaluate('render()')
+                assert ui.locator('[data-bar]').evaluate('(e)=>e.style.width==="80%" && e.getAnimations().length===0')
+            # A changed crawl result moves from the old score, including through
+            # unrelated progress renders while that transition is still running.
+            frame().evaluate('state.score_lines[0].percent=60; render()')
+            assert ui.locator('[data-bar]').evaluate('(e)=>parseFloat(e.style.width)>=79')
+            frame().wait_for_function("()=>document.querySelector('[data-bar]')?.getAnimations().some(a=>a.playState==='running')")
+            for _ in range(4):
+                page.wait_for_timeout(180)
+                assert frame().evaluate('''()=>{
+                    const bar=document.querySelector('[data-bar]');
+                    const before=bar.getBoundingClientRect().width/bar.parentElement.getBoundingClientRect().width*100;
+                    const end=[...gradeMeters.values()][0].end;
+                    render();
+                    const after=document.querySelector('[data-bar]');
+                    const value=after.getBoundingClientRect().width/after.parentElement.getBoundingClientRect().width*100;
+                    return Math.abs(before-value)<.1 && value>=59.9 && value<=80 && [...gradeMeters.values()][0].end===end;
+                }''')
+            frame().wait_for_function("()=>document.querySelector('[data-bar]').getAnimations().length===0")
+            assert ui.locator('[data-bar]').evaluate('(e)=>e.style.width==="60%"')
+            ui.locator('nav [data-go="/home"]').click()
+            ui.locator('nav [data-go="/grades"]').click()
+            assert ui.locator('[data-bar]').evaluate('(e)=>e.style.width==="60%" && e.getAnimations().length===0')
+            frame().evaluate('state.score_lines[0].percent=80; render()')
             frame().wait_for_function("()=>document.querySelector('[data-bar]')?.getAnimations().some(a=>a.playState==='running')")
             frame().wait_for_function("()=>Math.abs(document.querySelector('[data-bar]').getBoundingClientRect().width/document.querySelector('.bar').getBoundingClientRect().width-.8)<.01")
             page.screenshot(path=str(ROOT/'build/grade-bars.png'))
@@ -127,11 +153,14 @@ def main():
             page.set_viewport_size(original_viewport)
             print('Prominent Grades search, compact score rows, feedback and narrow layout passed.',flush=True)
             page.emulate_media(reduced_motion='reduce')
-            frame().evaluate('paintPage()')
+            frame().evaluate('state.score_lines[0].percent=70; paintPage()')
+            frame().wait_for_function("()=>document.querySelector('[data-bar]')?.style.width==='70%'")
+            assert frame().evaluate("document.querySelector('[data-bar]').getAnimations().length") == 0
+            frame().evaluate('state.score_lines[0].percent=80; paintPage()')
             frame().wait_for_function("()=>document.querySelector('[data-bar]')?.style.width==='80%'")
             assert frame().evaluate("document.querySelector('[data-bar]').getAnimations().length") == 0
             page.emulate_media(reduced_motion='no-preference')
-            print('Course grade percentages, animated bars and reduced-motion behavior passed.',flush=True)
+            print('Grade bars retain values across navigation and crawl renders, animate changes without restarting, and respect reduced motion.',flush=True)
             ui.locator('nav [data-go="/contents"]').click();ui.locator('#contents-search').fill('Practice.pdf')
             ui.locator('.file-row').filter(has_text='Practice.pdf').first.wait_for();assert frame().evaluate('state.content_nodes.filter(n=>n.name==="Practice.pdf").length')==2
             assert frame().evaluate('state.content_nodes.filter(n=>n.name==="Practice.pdf").every(n=>n.size_label==="2.0 KB")')
@@ -139,7 +168,7 @@ def main():
             page.screenshot(path=str(ROOT/'build/extension-preview.png'))
             print('Initial crawl, session sharing, all pages, search, grades and file sizes passed.',flush=True)
             def assert_popup():
-                frame().wait_for_function("document.querySelector('.modal') && document.querySelector('#shell').inert")
+                frame().wait_for_function("()=>document.querySelector('.modal') && document.querySelector('#shell').inert")
                 assert ui.locator('.modal').is_visible()
                 assert ui.locator('.modal').evaluate('''m=>{
                     const r=m.getBoundingClientRect(),back=m.parentElement.getBoundingClientRect();

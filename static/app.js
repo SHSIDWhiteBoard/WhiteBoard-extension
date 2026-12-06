@@ -3,6 +3,7 @@ let route = "/login";
 let pageSize = 10;
 let pages = {};
 let gradesSort = "deadline-desc";
+const gradeMeters = new Map();
 let query = { assignments: "", grades: "", courses: "", contents: "" };
 let openFolders = { todo: true, now:true, upcoming:true, overdue:true, archived:false, submitted: false, graded: true, pending: true };
 let hideEvents = false;
@@ -1298,6 +1299,12 @@ function paintCourses() {
 function paintPage() {
   const body = document.getElementById("page-body");
   if (!body) return;
+  // Preserve the visible position of an in-flight transition before replacing the page.
+  body.querySelectorAll('[data-grade-meter]').forEach(bar => {
+    const meter = gradeMeters.get(bar.dataset.gradeMeter);
+    const width = bar.parentElement.getBoundingClientRect().width;
+    if (meter && width) meter.value = bar.getBoundingClientRect().width / width * 100;
+  });
   const banner = jobError ? `<div class="banner">${escapeHtml(jobError)}</div>` : "";
   body.innerHTML = banner + viewFor(route) + (logoutDialog ? `<div class="modal-back"><div class="modal" role="dialog" aria-modal="true"><h3>Sign out of WhiteBoard</h3><p>Your WhiteBoard school session and saved Google credentials will be removed. Your regular browser session is separate.</p><label class="row"><input id="keep-offline" type="checkbox" />Keep an offline dashboard on this computer</label><p class="muted">Anyone using this computer account can open an offline copy.</p><label class="row"><input id="keep-crawl-cache" type="checkbox" checked />Keep file index for faster next sign-in</label><p class="muted">Keeps file names, course-page content, links, and sizes locally for this school account. Used after signing in to the same account; grades and login credentials are not included. Clear both choices to remove saved dashboard and file data.</p><div class="row"><button class="text-btn" id="logout-cancel">Cancel</button><button class="fill-btn" id="logout-confirm">Sign out</button></div></div></div>` : "");
   animateMeters();
@@ -1652,7 +1659,7 @@ function gradesView() {
   const allowed = new Set(shownCourses().map((course) => course.id));
   const lines = (state.score_lines || []).filter((line) => allowed.has(line.id)).map((line) => `<div style="margin:12px 0">
       <div class="row"><span class="swatch" style="border-color:${line.ink};background:${line.fill}"></span><strong>${escapeHtml(line.name)}</strong><span class="spacer"></span><span>${line.percent}%</span></div>
-      <div class="bar"><span data-bar="${line.percent}" style="background:${line.ink}"></span></div>
+      ${gradeMeter(line)}
     </div>`).join("");
   return `<h2>Grades</h2><p class="muted">Posted scores and submitted work waiting for a grade. Percentages are unweighted points estimates; Blackboard may use a different weighting.</p>
     ${state.errors?.grades ? `<button class="outline-btn" id="retry-failed-courses" ${loading ? 'disabled' : ''}>Retry failed courses</button>` : ''}
@@ -2848,13 +2855,35 @@ function ringSvg(percent) {
   </svg>`;
 }
 
+function gradeMeter(line) {
+  const key = JSON.stringify([state.base_url, state.username, line.id]);
+  const target = Math.max(0, Math.min(100, Number(line.percent) || 0));
+  const now = performance.now();
+  let meter = gradeMeters.get(key);
+  if (!meter) {
+    // Cached grades should be visible immediately on the first visit, too.
+    meter = { value: target, target, end: now };
+    gradeMeters.set(key, meter);
+  }
+  if (now >= meter.end) meter.value = meter.target;
+  if (target !== meter.target) {
+    meter.target = target;
+    meter.end = now + 900;
+  }
+  const remaining = Math.max(0, meter.end - now);
+  return `<div class="bar"><span data-grade-meter="${escapeAttr(key)}" data-bar="${target}" style="background:${line.ink};width:${meter.value}%;transition-duration:${remaining}ms;transition-timing-function:linear"></span></div>`;
+}
+
 function animateMeters() {
-  // Let newly rendered meters paint at zero before setting their target widths.
+  // Paint preserved widths before transitioning to new values. Capture these nodes
+  // so a callback from an older render cannot restart a newer render's meters.
+  const bars = [...document.querySelectorAll('[data-bar]')];
+  const rings = [...document.querySelectorAll('[data-ring]')];
   requestAnimationFrame(() => requestAnimationFrame(() => {
-    document.querySelectorAll("[data-bar]").forEach((bar) => {
+    bars.filter(bar => bar.isConnected).forEach((bar) => {
       bar.style.width = `${Math.max(0, Math.min(100, Number(bar.dataset.bar) || 0))}%`;
     });
-    document.querySelectorAll("[data-ring]").forEach((ring) => {
+    rings.filter(ring => ring.isConnected).forEach((ring) => {
       ring.style.strokeDashoffset = ring.dataset.ring;
     });
   }));
