@@ -54,10 +54,12 @@ globalThis.WBCore = (()=>{
     const cid=String(pick(raw,'courseId','rawCourseId','contentHandlerCourseId')||courses.find(c=>c.id===raw.calendarId||c.name.toLowerCase()===String(raw.calendarName||'').toLowerCase())?.id||raw.calendarId||'');
     const iid=String(pick(raw,'contentId','content_id','courseContentId')||raw.dynamicCalendarItemProps?.contentId||'');
     const type=handler(raw),explicit=explicitURL(raw),ts=stamp(pick(raw,'startDate','start','dueDate','endDate','date'));
-    const work=isWork(explicit,type)||/assignment|assessment|test|due.?date/i.test(String(pick(raw,'type','itemType','calendarType')||''));
-    return {id:String(pick(raw,'id','itemId','uuid')||cid+':'+title+':'+ts),course_id:cid,content_id:iid,title,ts,
-      kind:work?'assignment':'other',classification_pending:!work&&!!cid&&!/personal|event|calendar/i.test(String(raw.type||'')),
-      handler:type,url:work?launch(origin,cid,iid,type,explicit):safeURL(explicit,origin),
+    const source=String(pick(raw,'type','itemType','calendarType','itemSourceType')||'');
+    const work=isWork(explicit,type)||/assignment|assessment|test|due.?date|GradableItem/i.test(source);
+    const event=/personal|event|calendarentry/i.test(source)||raw.userCreated===true;
+    return {id:String(pick(raw,'id','itemId','uuid','itemSourceId')||cid+':'+title+':'+ts),course_id:cid,content_id:iid,title,ts,
+      kind:work?'assignment':'other',classification_pending:!work&&!!cid&&!event,
+      handler:type,url:work?(iid||explicit?launch(origin,cid,iid,type,explicit):origin+'/webapps/bb-mygrades-BBLEARN/myGrades?course_id='+encodeURIComponent(cid)):safeURL(explicit,origin),
       status:/submitted|completed|graded/i.test(String(raw.status||''))?'submitted':'todo',description:textHTML(raw.description||raw.body),attachments:resources(raw.description||raw.body,origin)};
   });}
   function node(raw,cid,origin){
@@ -107,11 +109,11 @@ globalThis.WBCore = (()=>{
         posted:stamp(row.querySelector('.lastActivityDate')?.textContent),url:safeURL(row.querySelector('.gradable a')?.getAttribute('href'),origin)||origin+'/webapps/bb-mygrades-BBLEARN/myGrades?course_id='+encodeURIComponent(cid)});
     }return result;
   }
-  function classify(deadlines,nodes){return deadlines.map(raw=>{
+  function classify(deadlines,nodes,cache={}){return deadlines.map(raw=>{
     const matches=nodes.filter(n=>n.course_id===raw.course_id&&(raw.content_id?n.source_id===raw.content_id:n.name.toLowerCase()===raw.title.toLowerCase()));
     const work=matches.find(n=>n.kind==='assignment');
     if(work)return {...raw,kind:'assignment',classification_pending:false,content_id:work.source_id,handler:work.handler,url:work.url,description:work.description||raw.description,attachments:work.attachments||raw.attachments};
-    if(matches.length&&raw.classification_pending)return {...raw,classification_pending:false};
+    if(raw.classification_pending&&(matches.length||cache[raw.course_id]?.inventory_complete))return {...raw,classification_pending:false};
     return raw;
   });}
   function presentation(model,settings,job,origin){

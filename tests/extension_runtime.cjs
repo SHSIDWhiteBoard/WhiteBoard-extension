@@ -82,6 +82,9 @@ async function main() {
   assert.equal(activity.model.cache.old,undefined);
   revived=true;await activity.run();assert(activity.model.courses.some(c=>c.id==='old'));
 
+  const pending={id:'pending',course_id:'math',title:'Assembly',kind:'other',classification_pending:true};
+  assert.equal(core.classify([pending],[],{math:{inventory_complete:true,complete:false}})[0].classification_pending,false);
+  assert.equal(core.classify([pending],[],{math:{inventory_complete:false}})[0].classification_pending,true);
   const calls=[];let finish;
   const engine=new Engine(origin,async message=>{calls.push(message.type);return {acquired:true};});
   engine.user='a';engine.identity=async()=>({id:'a'});
