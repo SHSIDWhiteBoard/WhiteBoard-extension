@@ -52,7 +52,11 @@ button { cursor: pointer; }
 .course-link.active { outline: 2px solid var(--accent); }
 .side-note { color: #94a3b8; font-size: 11px; margin: 0; }
 .filter-head { display: flex; align-items: center; justify-content: space-between; color: #94a3b8; font-size: 11px; }
-.filter-head button { border: 0; background: transparent; color: #93c5fd; padding: 0; font-size: 12px; }
+.filter-head button {
+  border: 1px solid #64748b; border-radius: 10px; background: #1e293b; color: #bfdbfe;
+  min-height: 36px; padding: 7px 14px; font-size: 14px; font-weight: 600; flex-shrink: 0;
+}
+.filter-head button:hover { background: #334155; border-color: #93c5fd; }
 .filter-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .filter-chip {
   display: inline-flex; align-items: center;
