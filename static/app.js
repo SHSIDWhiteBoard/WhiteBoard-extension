@@ -2332,7 +2332,7 @@ function breadcrumb(courses, nodes) {
     crumbs.push(`<span class="muted">/</span><button data-crumb="${index}">${escapeHtml(pathLabel(courses, nodes, key))}</button>`);
   });
   return `<div class="crumb">
-    <button class="outline-btn" id="contents-up" ${contentsPath.length ? "" : "disabled"}>Up</button>
+    <button class="outline-btn with-icon" id="contents-up" type="button" aria-label="Up one folder" title="Up one folder" ${contentsPath.length ? "" : "disabled"}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 15 7-7 7 7" /></svg></button>
     ${crumbs.join("")}
   </div>`;
 }
