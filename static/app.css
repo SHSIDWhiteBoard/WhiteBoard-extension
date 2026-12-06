@@ -375,7 +375,6 @@ input[type="password"], input[type="text"], textarea {
 .file-icon { width: 18px; height: 18px; color: var(--accent); }
 .file-icon.folder { color: #ca8a04; }
 .file-icon.link { color: var(--muted); }
-.chevron { border: 0; background: transparent; width: 32px; height: 32px; color: var(--muted); }
 .columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; height: 560px; }
 .column {
   background: white; border: 1px solid var(--border); border-radius: 8px;

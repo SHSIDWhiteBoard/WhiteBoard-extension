@@ -21,10 +21,9 @@ let calendarTimeframe = "week";
 let calendarDay = "";
 let calendarReturn = null;
 let calendarAnchor = startOfDay(new Date());
-let contentsMode = "tree";
+let contentsMode = "folder";
 let contentsPath = [];
 let contentsHistory = [];
-let contentsExpanded = new Set();
 let contentsSelected = new Set();
 let contentsFolders = new Set();
 let contentsAnchor = "";
@@ -134,7 +133,7 @@ async function loadState() {
   state = next;
   pageSize = state.page_size || 10;
   hideEvents = !!state.hide_calendar_events;
-  contentsMode = state.contents_view_mode || contentsMode;
+  contentsMode = state.contents_view_mode === 'columns' ? 'columns' : 'folder';
   jobError = (state.job && state.job.error) || "";
   if (needsLogin() && route !== "/login") { route = "/login"; location.hash = route; }
   contentIndex = null;
@@ -513,21 +512,12 @@ function onClick(event) {
   }
   const contentsModeBtn = source.closest("[data-contents-mode]");
   if (contentsModeBtn) {
+    if (!['folder', 'columns'].includes(contentsModeBtn.dataset.contentsMode)) return;
     rememberContentsLocation();
     contentsOnlySelected = false;
     contentsMode = contentsModeBtn.dataset.contentsMode;
     persistSettings({ contents_view_mode: contentsMode });
     paintPage();
-    return;
-  }
-  const expandBtn = source.closest("[data-expand]");
-  if (expandBtn) {
-    rememberContentsLocation();
-    const key = expandBtn.dataset.expand;
-    if (contentsExpanded.has(key)) contentsExpanded.delete(key);
-    else contentsExpanded.add(key);
-    paintContentsRoot();
-    focusContentsItem(key, 'expand');
     return;
   }
   const contentsOpen = source.closest("[data-contents-open]");
@@ -1959,7 +1949,7 @@ function contentsView() {
     ${state.content_notice ? `<p class="muted" role="status">${escapeHtml(state.content_notice)}</p>` : ""}
     <div class="row">
       <button class="outline-btn" id="contents-back" type="button" ${contentsHistory.length ? '' : 'disabled'}>Back</button>
-      ${["tree", "folder", "columns"].map((mode) => {
+      ${["folder", "columns"].map((mode) => {
         const label = mode[0].toUpperCase() + mode.slice(1);
         return `<button class="${!contentsOnlySelected && contentsMode === mode ? "fill-btn" : "outline-btn"}" data-contents-mode="${mode}" aria-pressed="${!contentsOnlySelected && contentsMode === mode}">${label}</button>`;
       }).join("")}
@@ -2077,9 +2067,8 @@ function contentsBody() {
       : (loading || state.content_indexing) ? "Checking course files. Links will appear here as they become available, before size checking finishes."
       : "File indexing is incomplete. Use Refresh to finish loading your files."}</p>`
     : "";
-  if (contentsMode === "folder") return hint + folderView(courses, nodes);
   if (contentsMode === "columns") return hint + columnsView(courses, nodes);
-  return hint + treeView(courses, nodes);
+  return hint + folderView(courses, nodes);
 }
 
 function nodeMatches(node, needle) {
@@ -2207,7 +2196,6 @@ function revealContent(key) {
   const nodes = state.content_nodes || [];
   if (key.startsWith("course:")) {
     contentsPath = [key];
-    contentsExpanded.add(key);
   } else {
     const node = nodes.find((item) => item.id === key);
     if (!node) return;
@@ -2221,46 +2209,11 @@ function revealContent(key) {
       cursor = folder ? (folder.parent_id || "") : "";
     }
     contentsPath = [`course:${node.course_id}`, ...chain];
-    contentsExpanded.add(`course:${node.course_id}`);
-    chain.forEach((id) => contentsExpanded.add(id));
   }
-  if (contentsMode === 'tree') {
-    const index = visibleTreeItems(shownCourses(), nodes).findIndex(item =>
-      (item.course ? `course:${item.course.id}` : item.node.id) === key);
-    if (index >= 0) pages['contents-tree'] = Math.floor(index / CONTENTS_PAGE_SIZE);
-  } else if (contentsMode === 'columns') {
+  if (contentsMode === 'columns') {
     millerColumns(contentsPath).forEach(([parentKey]) => { delete pages[`contents-col:${parentKey || 'root'}`]; });
   }
   paintPage();
-}
-
-function visibleTreeItems(courses, nodes) {
-  return courses.flatMap(course => {
-    const courseKey = `course:${course.id}`;
-    return [{course}, ...(contentsExpanded.has(courseKey) ? treeRows(nodes, course.id, "", 1) : [])];
-  });
-}
-
-function treeView(courses, nodes) {
-  const size = CONTENTS_PAGE_SIZE;
-  const key = "contents-tree";
-  const items = visibleTreeItems(courses, nodes);
-  const page = Math.min(pages[key] || 0, Math.max(0, Math.ceil(items.length / size) - 1));
-  pages[key] = page;
-  const rows = items.slice(page * size, page * size + size).map(({course, node, depth}) => {
-    if (course) return folderRow(`course:${course.id}`, course.name, 0, contentsExpanded.has(`course:${course.id}`), "—", "", true);
-    return node.kind === "folder"
-      ? folderRow(node.id, node.name, depth, contentsExpanded.has(node.id), "—", node.date, false, node)
-      : fileRow(node, depth);
-  });
-  return pager(key, items.length, page, size) + fileHeader() + rows.join("");
-}
-
-function treeRows(nodes, courseId, parentId, depth) {
-  return contentChildren(nodes, courseId, parentId).flatMap(node => [
-    {node, depth},
-    ...(node.kind === "folder" && contentsExpanded.has(node.id) ? treeRows(nodes, courseId, node.id, depth + 1) : []),
-  ]);
 }
 
 function folderView(courses, nodes) {
@@ -2352,37 +2305,6 @@ function explorerRow(item, parentKey, showMeta, highlighted) {
   </div>`;
 }
 
-function folderRow(key, name, depth, expanded, sizeLabel, dateLabel, isCourse, node) {
-  const pad = 8 + depth * 16;
-  const selected = node && folderSelected(node);
-  const check = isCourse
-    ? `<span></span>`
-    : `<label data-select="${escapeAttr(node.id)}"><input type="checkbox" ${selected ? "checked" : ""} /></label>`;
-  return `<div class="file-row ${selected ? "selected" : depth % 2 ? "alt" : ""}" style="padding-left:${pad}px" ${node ? `data-row-id="${escapeAttr(node.id)}"` : ""}>
-    <button class="chevron" data-expand="${escapeAttr(key)}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${escapeAttr(name)}" aria-expanded="${expanded}">${expanded ? "▾" : "▸"}</button>
-    ${check}
-    ${folderSvg(expanded)}
-    <span class="name folder">${escapeHtml(name)}</span>
-    <span class="muted">${escapeHtml(sizeLabel)}</span>
-    <span class="muted">${escapeHtml(dateLabel || "—")}</span>
-    <span></span>
-  </div>`;
-}
-
-function fileRow(node, depth) {
-  const selected = contentsSelected.has(node.id);
-  const pad = 8 + depth * 16;
-  return `<div class="file-row ${selected ? "selected" : depth % 2 ? "alt" : ""}" style="padding-left:${pad}px" data-row-id="${escapeAttr(node.id)}">
-    <span></span>
-    <label data-select="${escapeAttr(node.id)}"><input type="checkbox" ${selected ? "checked" : ""} /></label>
-    ${fileSvg(node)}
-    <span class="name" data-file-activate>${escapeHtml(node.name)}${node.type_label ? `<span class="content-type-label">${escapeHtml(node.type_label)}</span>` : ""}</span>
-    <span class="muted" title="${escapeAttr(node.size_title || "")}">${escapeHtml(node.size_label)}</span>
-    <span class="muted">${escapeHtml(node.date)}</span>
-    <button class="text-btn" data-open="${escapeAttr(node.url)}">${openSvg()}</button>
-  </div>`;
-}
-
 function fileHeader(search = false) {
   const mark = (key, label) => {
     const active = contentsSort.key === key;
@@ -2424,8 +2346,8 @@ function contentsOpenFolder(parentKey, childKey) {
 
 function rememberContentsLocation() {
   const focused = document.activeElement?.dataset || {};
-  const focusAction = ['contentsOpen', 'expand', 'reveal'].find(key => focused[key]);
-  const location = {path:[...contentsPath], mode:contentsMode, expanded:[...contentsExpanded],
+  const focusAction = ['contentsOpen', 'reveal'].find(key => focused[key]);
+  const location = {path:[...contentsPath], mode:contentsMode,
     focus: focusAction ? {action: focusAction, key: focused[focusAction]} : null,
     query:query.contents, onlySelected:contentsOnlySelected, here:contentsSearchHere,
     courseMode:contentsCourseMode, courseIds:[...contentsCourseIds], sort:{...contentsSort},
@@ -2439,8 +2361,8 @@ function contentsBack() {
   const previous = contentsHistory.pop();
   if (!previous) return;
   clearTimeout(searchTimer);
-  contentsPath = previous.path; contentsMode = previous.mode;
-  contentsExpanded = new Set(previous.expanded); query.contents = previous.query;
+  contentsPath = previous.path; contentsMode = previous.mode === 'columns' ? 'columns' : 'folder';
+  query.contents = previous.query;
   contentsOnlySelected = previous.onlySelected; contentsSearchHere = previous.here;
   contentsCourseMode = previous.courseMode; contentsCourseIds = new Set(previous.courseIds);
   contentsSort = previous.sort;
@@ -2452,7 +2374,7 @@ function contentsBack() {
 
 function focusContentsItem(key, action = 'contentsOpen') {
   if (!document.querySelectorAll) return;
-  const rows = [...document.querySelectorAll('#contents-root button[data-contents-open], #contents-root button[data-expand], #contents-root .name[data-file-activate], #contents-root .name[data-reveal]')];
+  const rows = [...document.querySelectorAll('#contents-root button[data-contents-open], #contents-root .name[data-file-activate], #contents-root .name[data-reveal]')];
   const target = rows.find(el => key && el.dataset[action] === key) || rows[0] || document.querySelector('#contents-back');
   if (target) { target.tabIndex = 0; target.focus(); }
 }
@@ -2525,7 +2447,7 @@ function selectedContentsView(courses, nodes) {
   const heading = `<h3>Selected items (${picked.length})</h3><p class="muted">Selections from all courses. Selected folders include their downloadable files. Uncheck an item to remove it.</p>`;
   return heading + contentsResults(hits, "contents-selected", picked.length
     ? "No selected items match this search and course filter."
-    : "Nothing is selected. Select files or folders in Tree, Folder, or Columns view.");
+    : "Nothing is selected. Select files or folders in Folder or Columns view.");
 }
 
 function selectedContentNodes(nodes = (state && state.content_nodes) || []) {
@@ -3364,7 +3286,7 @@ async function finishSignOut(keep, keepCrawlCache = true) {
     manualMarks.clear(); contentsSelected.clear(); selectedAssignments.clear();
     query = {assignments:"", grades:"", courses:"", contents:""}; pages = {};
     gradesSort = "deadline-desc";
-    contentsHistory = []; contentsPath = []; contentsExpanded.clear();
+    contentsHistory = []; contentsPath = [];
     contentsCourseMode = "all"; contentsCourseIds.clear(); contentsSearchHere = false;
     await loadState(); go("/login"); render();
   } catch (error) { showError(error); }

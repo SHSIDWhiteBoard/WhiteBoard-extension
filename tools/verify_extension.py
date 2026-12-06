@@ -132,6 +132,16 @@ def main():
             print('Two assignment lists, combined search, deadline colors, sorting and detail navigation passed.',flush=True)
             for route in ['/assignments','/calendar','/grades','/contents','/settings','/home']:
                 ui.locator('nav [data-go="'+route+'"]').click();assert ui.locator('#page-body').inner_text().strip()
+            frame().evaluate("async()=>{await api('/api/settings',{contents_view_mode:'tree'});await loadState();}")
+            ui.locator('nav [data-go="/contents"]').click()
+            ui.locator('[data-contents-mode="folder"]').wait_for()
+            assert ui.locator('[data-contents-mode="tree"]').count()==0
+            assert ui.locator('[data-contents-mode="folder"]').get_attribute('aria-pressed')=='true'
+            assert frame().evaluate('state.contents_view_mode')=='folder'
+            ui.locator('[data-contents-mode="columns"]').click()
+            ui.locator('.columns').wait_for()
+            ui.locator('[data-contents-mode="folder"]').click()
+            print('Contents has Folder and Columns only; legacy Tree preferences fall back to Folder.',flush=True)
             ui.locator('nav [data-go="/grades"]').click()
             assert frame().evaluate('state.score_lines.length')==1
             assert frame().evaluate('state.score_lines[0].percent')==80
@@ -141,8 +151,7 @@ def main():
                 assert ui.locator('[data-bar]').evaluate('(e)=>e.style.width==="80%" && e.getAnimations().length===0')
             # A changed crawl result moves from the old score, including through
             # unrelated progress renders while that transition is still running.
-            frame().evaluate('state.score_lines[0].percent=60; render()')
-            assert ui.locator('[data-bar]').evaluate('(e)=>parseFloat(e.style.width)>=79')
+            assert frame().evaluate("()=>{state.score_lines[0].percent=60;render();return parseFloat(document.querySelector('[data-bar]').style.width)>=79;}")
             frame().wait_for_function("()=>document.querySelector('[data-bar]')?.getAnimations().some(a=>a.playState==='running')")
             for _ in range(4):
                 page.wait_for_timeout(180)
@@ -217,7 +226,7 @@ def main():
             page.screenshot(path=str(ROOT/'build/contents-pagination.png'))
             frame().evaluate('''()=>{
                 state.content_nodes=window.savedPaginationNodes;delete window.savedPaginationNodes;
-                contentIndex=null;contentsMode='tree';contentsPath=[];pages={};query.contents='Practice.pdf';paintPage();
+                contentIndex=null;contentsMode='folder';contentsPath=[];pages={};query.contents='Practice.pdf';paintPage();
             }''')
             print('Contents 100-row pages and top Previous/Next controls passed in the browser.',flush=True)
             print('Initial crawl, session sharing, all pages, search, grades and file sizes passed.',flush=True)
