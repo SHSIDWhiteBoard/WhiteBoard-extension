@@ -1646,7 +1646,7 @@ function assignmentView(id) {
   if (!item) return `<h2>Assignment</h2><p class="muted">Not in the saved dashboard.</p>`;
   const back = detailReturn || "/assignments";
   const backLabel = back === "/calendar" ? "Back to calendar" : "Back";
-  return `<button class="text-btn" data-go="${back}">${backLabel}</button>
+  return `<button class="outline-btn with-icon assignment-back" type="button" data-go="${back}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg><span>${backLabel}</span></button>
     <h2>${escapeHtml(item.title)}</h2>
     ${assignCard(item, true)}
     <section class="card"><h3>Instructions</h3>${item.description

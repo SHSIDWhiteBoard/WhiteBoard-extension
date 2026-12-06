@@ -106,6 +106,9 @@ button { cursor: pointer; }
 .outline-btn { border: 1px solid var(--border); color: var(--text); background: white; }
 .with-icon { display: inline-flex; align-items: center; gap: 6px; }
 .with-icon svg { width: 16px; height: 16px; flex: 0 0 auto; }
+.assignment-back { font-size: 16px; font-weight: 700; min-height: 44px; padding: 10px 16px; color: var(--accent); border-color: #93c5fd; }
+.assignment-back svg { width: 20px; height: 20px; }
+.assignment-back:hover { background: #eff6ff; border-color: var(--accent); }
 .mark-btn, .mark-btn svg { color: var(--ok); }
 .fill-btn { background: var(--accent); color: white; padding: 8px 14px; }
 .pill { border-radius: 999px; padding-left: 16px; padding-right: 16px; }

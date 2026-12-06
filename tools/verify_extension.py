@@ -305,6 +305,9 @@ def main():
             ui.locator('article[data-go]').filter(has_text='Essay').first.click()
             assert 'Explain your reasoning.' in ui.locator('#page-body').inner_text()
             assert 'Rubric' in ui.locator('#page-body').inner_text()
+            assert ui.locator('.assignment-back').evaluate('(e)=>getComputedStyle(e).fontWeight==="700" && parseFloat(getComputedStyle(e).fontSize)>=16 && e.offsetHeight>=44')
+            assert ui.locator('.assignment-back svg').is_visible()
+            page.screenshot(path=str(ROOT/'build/assignment-back.png'))
             with ctx.expect_page() as opened:ui.locator('[data-open]').first.click()
             native=opened.value;native.wait_for_url('**/webapps/assignment/**');native.wait_for_load_state()
             assert native.locator('#native-submit').is_visible();assert native.locator('#whiteboard-extension-root iframe').count()==0
