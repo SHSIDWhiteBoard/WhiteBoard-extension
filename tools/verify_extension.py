@@ -106,6 +106,26 @@ def main():
             frame().wait_for_function("()=>document.querySelector('[data-bar]')?.getAnimations().some(a=>a.playState==='running')")
             frame().wait_for_function("()=>Math.abs(document.querySelector('[data-bar]').getBoundingClientRect().width/document.querySelector('.bar').getBoundingClientRect().width-.8)<.01")
             page.screenshot(path=str(ROOT/'build/grade-bars.png'))
+            search=ui.get_by_role('searchbox',name='Search grades')
+            assert search.evaluate('(e)=>e.offsetHeight>=52 && e.offsetWidth>=e.parentElement.clientWidth-2')
+            assert ui.locator('.grade-row').count()==1
+            assert ui.locator('.grade-row.card').count()==0
+            assert ui.locator('.grade-score').inner_text()=='8 / 10'
+            search.fill('nothing matches')
+            assert ui.locator('.grade-row').count()==0
+            search.fill('Well explained')
+            assert ui.locator('.grade-row').count()==1
+            search.fill('')
+            ui.locator('.grade-actions [data-feedback]').click()
+            assert ui.locator('.modal').is_visible()
+            ui.locator('#close-feedback').click()
+            original_viewport=page.viewport_size
+            page.set_viewport_size({'width':760,'height':900})
+            assert ui.locator('.grade-row').evaluate('(e)=>e.scrollWidth<=e.clientWidth')
+            assert search.evaluate('(e)=>e.getBoundingClientRect().right<=document.documentElement.clientWidth')
+            page.screenshot(path=str(ROOT/'build/grades-narrow.png'))
+            page.set_viewport_size(original_viewport)
+            print('Prominent Grades search, compact score rows, feedback and narrow layout passed.',flush=True)
             page.emulate_media(reduced_motion='reduce')
             frame().evaluate('paintPage()')
             frame().wait_for_function("()=>document.querySelector('[data-bar]')?.style.width==='80%'")

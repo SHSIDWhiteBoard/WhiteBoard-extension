@@ -1656,7 +1656,10 @@ function gradesView() {
     </div>`).join("");
   return `<h2>Grades</h2><p class="muted">Posted scores and submitted work waiting for a grade. Percentages are unweighted points estimates; Blackboard may use a different weighting.</p>
     ${state.errors?.grades ? `<button class="outline-btn" id="retry-failed-courses" ${loading ? 'disabled' : ''}>Retry failed courses</button>` : ''}
-    ${searchBox("grades", "Search grades")}
+    <div class="grades-search">
+      <label for="list-search">Search grades</label>
+      <input class="search" type="search" id="list-search" data-key="grades" placeholder="Search assignments, courses, scores, or feedback" value="${escapeAttr(query.grades || '')}" aria-controls="list-root" />
+    </div>
     <div class="row"><label for="grades-sort">Sort grades by</label><select id="grades-sort">${[
       ["name-asc", "Name: A–Z"], ["name-desc", "Name: Z–A"],
       ["course-asc", "Course: A–Z"], ["course-desc", "Course: Z–A"],
@@ -2769,9 +2772,10 @@ function assignCard(item, withActions) {
 function gradeCard(grade) {
   const button = grade.note ? `<button class="text-btn" data-feedback="${escapeAttr(grade.id)}">View feedback</button>` : "";
   const open = grade.url ? `<button class="text-btn with-icon" type="button" data-open="${escapeAttr(grade.url)}" data-title="${escapeAttr(grade.title)}" aria-label="${escapeAttr((grade.open_label || 'Open in Blackboard') + ': ' + grade.title)}">${openSvg()}<span>${escapeHtml(grade.open_label || "Open in Blackboard")}</span></button>` : "";
-  return `<article class="card row" style="background:${grade.fill}">
-    <div><strong>${escapeHtml(grade.title)}</strong><div class="muted"><span data-go="/courses/${encodeURIComponent(grade.course_id)}">${escapeHtml(grade.course)}</span> · ${escapeHtml(grade.due)}</div><div class="muted">${escapeHtml(grade.deadline || "Deadline unavailable")}</div></div>
-    <span class="spacer"></span><div><strong>${escapeHtml(grade.label)}</strong>${open}${button}</div>
+  return `<article class="grade-row">
+    <div class="grade-details"><strong>${escapeHtml(grade.title)}</strong><div class="muted"><span data-go="/courses/${encodeURIComponent(grade.course_id)}">${escapeHtml(grade.course)}</span> · ${escapeHtml(grade.due)}</div><div class="muted">${escapeHtml(grade.deadline || "Deadline unavailable")}</div></div>
+    <strong class="grade-score">${escapeHtml(grade.label)}</strong>
+    <div class="grade-actions">${open}${button}</div>
   </article>`;
 }
 
