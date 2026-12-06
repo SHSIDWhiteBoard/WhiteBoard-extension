@@ -3,7 +3,7 @@ const c = vm.createContext({window:{},document:{},location:{hash:''},console,set
 vm.runInContext(fs.readFileSync('static/app.js','utf8').replace(/boot\(\);/,''), c);
 const run = code => vm.runInContext(code, c);
 run(`
-state={calendar:[],assignments:[]};pageSize=100;
+state={calendar:[],assignments:[]};pageSize=100;calendarMode='list';calendarTimeframe='week';
 assignCard=item=>'<article data-event="'+item.id+'"></article>';
 paintPage=paintCalendarRoot=()=>{};
 const body={scrollTop:125};document.getElementById=()=>body;
