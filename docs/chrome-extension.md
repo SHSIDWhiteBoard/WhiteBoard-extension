@@ -98,7 +98,12 @@ revisions. It does not download file bodies. Missing sizes use HEAD or a one-byt
 range request; known sizes are reused. Unknown sizes are retried after a day.
 Files disappear locally only after two complete inventories omit them. A failed,
 inaccessible or truncated section retains the previous saved copy and displays
-an incomplete-course notice. Files without usable revisions or with unverified
+an incomplete-course notice. Expand **Contents → Refresh coverage needs attention**
+to see each affected folder path, the failed operation and the reason (including
+HTTP status when available). Item-detail and attachment failures include the
+item's path. Saved folder names are used when fresh details cannot be read.
+Previously cached generic warnings gain these details on the next refresh.
+Files without usable revisions or with unverified
 attachment metadata still need additional requests. This is inventory comparison,
 not a server-provided change feed.
 

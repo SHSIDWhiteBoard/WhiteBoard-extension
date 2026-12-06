@@ -346,6 +346,7 @@ input[type="password"], input[type="text"], textarea {
   border-radius: 8px; padding: 12px; margin: 10px 0;
 }
 .empty { color: var(--muted); padding: 8px 0; }
+.content-failures li { margin: 8px 0; overflow-wrap: anywhere; }
 .settings-input { width: min(480px, 100%); }
 .spin {
   width: 18px; height: 18px; border: 2px solid var(--border); border-top-color: var(--accent);

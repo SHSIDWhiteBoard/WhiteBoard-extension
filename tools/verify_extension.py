@@ -49,7 +49,8 @@ def main():
             elif path.endswith('/download'):
                 route.fulfill(status=206,headers={'Content-Type':'application/pdf','Content-Range':'bytes 0-0/2048','Content-Length':'1'},body='x');return
             elif path.endswith('/attachments'):
-                data={'results':[] if '/_a_1/' in path else [{'id':'_att_1','fileName':state['name']}]}
+                if state.get('folder_errors') and '/_p_1/' in path:status=403;data={}
+                else:data={'results':[] if '/_a_1/' in path else [{'id':'_att_1','fileName':state['name']}]}
             elif path.endswith('/contents'):
                 if '/_30_1/' in path:data={'results':[{'id':'old-folder','title':'Old folder','modified':'2020-01-01T00:00:00Z','hasChildren':True,'contentHandler':{'id':'resource/x-bb-folder'}}]}
                 elif state['deny']:status=403;data={}
@@ -59,7 +60,10 @@ def main():
                     if not state['missing']:values.append({'id':'_p_1','parentId':'_f_1','title':state['name'],'modified':state['revision'],'created':'2026-11-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-file'}})
                     data={'results':values}
             elif path.endswith('/children'):
-                data={'results':[]};status=403 if state['deny'] or '/_30_1/' in path else 200
+                if state.get('folder_errors') and '/_30_1/' not in path:
+                    if '/_f_1/' in path:data={'results':[{'id':iid,'title':title,'hasChildren':True,'modified':'2026-12-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-folder'}} for iid,title in [('_week_a','Week <1>'),('_week_b','Week 2')]]}
+                    else:status=403 if '/_week_a/' in path else 500;data={}
+                else:data={'results':[]};status=403 if state['deny'] or '/_30_1/' in path else 200
             elif path.startswith('/learn/api/'):
                 status=404;data={}
             if data is not None:route.fulfill(status=status,content_type='application/json',body=json.dumps(data));return
@@ -151,6 +155,21 @@ def main():
             assert not any(path.endswith('/attachments') for path,_,_ in calls),calls
             assert frame().evaluate('state.content_health.stats.reused')==6
             print('Unchanged refresh reused all six content records without attachment requests.',flush=True)
+            state['folder_errors']=True;frame().evaluate('refreshNow(true)');finished()
+            failures=frame().evaluate('state.content_health.courses[0].failures')
+            assert len(failures)==3,failures
+            assert any(f['path']==['Course contents','Exercises','Week <1>'] and f['status']==403 for f in failures),failures
+            assert any(f['path']==['Course contents','Exercises','Week 2'] and f['status']==500 for f in failures),failures
+            assert any(f['path']==['Course contents','Exercises','Practice.pdf'] and f['scope']=='attachments' for f in failures),failures
+            assert frame().evaluate('state.content_nodes.some(n=>n.name==="Practice.pdf")')
+            ui.locator('nav [data-go="/contents"]').click()
+            ui.locator('summary').filter(has_text='Refresh coverage needs attention').click()
+            assert 'Course contents / Exercises / Week <1>' in ui.locator('.content-failures').first.inner_text()
+            assert 'HTTP 403' in ui.locator('.content-failures').first.inner_text()
+            page.screenshot(path=str(ROOT/'build/content-failures.png'))
+            state['folder_errors']=False;ui.locator('#retry-failed-courses').click();finished()
+            assert frame().evaluate('state.content_health.courses.length')==0
+            print('Nested folder failure paths, separate HTTP errors, attachment paths, retained files and retry cleanup passed.',flush=True)
             # One account refreshes in one tab; another tab reads its checkpoints.
             state['throttle']=True
             frame().evaluate('refreshNow(true)')

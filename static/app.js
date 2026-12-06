@@ -1912,7 +1912,11 @@ function contentHealthView() {
   if (!Object.keys(stats).length) return '';
   return `<details class="card"><summary>${health.complete ? 'All requested course sections verified' : 'Refresh coverage needs attention'}</summary>
     <p>${stats.reused || 0} reused · ${stats.changed || 0} changed · ${stats.added || 0} added · ${stats.removed || 0} removed · ${stats.pending_removal || 0} awaiting removal confirmation · ${stats.unknown_sizes || 0} unknown sizes</p>
-    ${failed.map(course => `<p><strong>${escapeHtml(course.name)}</strong>: ${(course.reasons || []).map(escapeHtml).join(' ')}</p>`).join('')}
+    ${failed.map(course => `<section class="content-failures"><h3>${escapeHtml(course.name)}</h3>${course.failures?.length ? `<ul>${course.failures.map(failure=>{
+      const scope={course:'Course listing',folder:'Folder listing',details:'Item details',attachments:'Attachment links'}[failure.scope]||'Content';
+      const status=failure.status&&!String(failure.reason).includes('HTTP '+failure.status)?` (HTTP ${failure.status})`:'';
+      return `<li><strong>${escapeHtml((failure.path||['Course contents']).join(' / '))}</strong><br>${escapeHtml(scope+': '+failure.reason+status)}</li>`;
+    }).join('')}</ul>` : `<p>${(course.reasons || []).map(escapeHtml).join(' ')}</p>`}</section>`).join('')}
     ${failed.length ? `<button class="outline-btn" id="retry-failed-courses" ${loading ? 'disabled' : ''}>Retry failed courses</button><p class="muted">Retries these course sections only. Grades and deadlines keep their existing refresh time.</p>` : ''}
   </details>`;
 }

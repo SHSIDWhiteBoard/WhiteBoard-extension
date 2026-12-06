@@ -26,6 +26,15 @@ assert(!detail.includes('<script>'));
 assert(detail.includes('Rubric &lt;one&gt;'));
 assert(detail.includes('data-open="https://school.example/rubric.pdf?a=1&amp;b=2"'));
 console.log('Assignment details: instructions, resource links and escaped markup passed.');
+vm.runInContext(`state.content_health={stats:{incomplete_courses:1},courses:[{name:'Math <3>',failures:[{scope:'folder',path:['Course contents','Unit <script>','Worksheets'],reason:'Access denied',status:403},{scope:'attachments',path:['Course contents','Unit <script>','A.pdf'],reason:'Unavailable',status:500}]}]}`,c);
+const health=vm.runInContext('contentHealthView()',c);
+assert(health.includes('Course contents / Unit &lt;script&gt; / Worksheets'));
+assert(health.includes('Folder listing: Access denied (HTTP 403)'));
+assert(health.includes('Attachment links: Unavailable (HTTP 500)'));
+assert(!health.includes('<script>'));
+vm.runInContext(`state.content_health.courses=[{name:'Saved course',reasons:['Previously saved warning']}]`,c);
+assert(vm.runInContext('contentHealthView()',c).includes('Previously saved warning'));
+console.log('Contents failures: folder paths, operation, HTTP status, escaped names and legacy warnings passed.');
 vm.runInContext(`
 state.content_nodes=[{id:'folder',name:'Week 1',course_id:'c',kind:'folder'},{id:'file',name:'Notes.pdf',course_id:'c',parent_id:'folder',kind:'file'}];
 contentIndex=null;

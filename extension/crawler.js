@@ -79,8 +79,10 @@ globalThis.WBCrawler = class {
     const items=[],seen=new Set(),ids=new Set();let next=path;
     for(let page=0;next&&page<30;page++){
       this.check();if(seen.has(next))return {items,complete:false,reason:'Blackboard repeated a listing page.'};seen.add(next);
-      const row=await this.request(next),list=WBCore.rows(row.data);
-      if(row.status!==200||list===null)return {items,complete:false,reason:row.status===403?'Blackboard denied access to this section.':`Could not verify this section (HTTP ${row.status}).`};
+      let row;
+      try{row=await this.request(next);}catch(error){if(error.auth||this.cancelled)throw error;return {items,complete:false,reason:'The connection failed or timed out while reading this section.'};}
+      const list=WBCore.rows(row.data);
+      if(row.status!==200||list===null)return {items,complete:false,status:row.status,reason:row.status===403?'Blackboard denied access to this section.':row.status===200?'Blackboard returned an unsupported listing response.':`Could not verify this section (HTTP ${row.status}).`};
       for(const item of list){const id=String(item.id||item.columnId||item.item?.id||item.column?.id||item.courseId||item.course?.id||'');if(!id||ids.has(id))return {items,complete:false,reason:'The listing changed during refresh or contains unsupported items.'};ids.add(id);items.push(item);if(items.length>5000)return {items:items.slice(0,5000),complete:false,reason:'Course exceeds the 5,000-item limit.'};}
       next=row.data?.paging?.nextPage||row.data?.paging?.next||'';
     }return {items,complete:!next,reason:next?'The listing exceeds the pagination limit.':''};
@@ -226,6 +228,7 @@ globalThis.WBCrawler = class {
       inv=await this.firstList([base+'?limit=200',`/learn/api/v1/courses/${id}/contents?limit=200`]);
     }
     inv.activity_complete=inv.complete;
+    inv.failures=inv.complete?[]:[{item_id:'',scope:'course',reason:inv.reason,status:inv.status}];
     // Some Learn versions accept recursive=true but still return only the root.
     // Always verify folder inventories before treating missing children as removed.
     {
@@ -235,29 +238,42 @@ globalThis.WBCrawler = class {
         const children=await this.firstList([base+'/'+encodeURIComponent(parent)+'/children?limit=200',`/learn/api/v1/courses/${id}/contents/${encodeURIComponent(parent)}/children?limit=200`]);
         if(!children.complete){
           inv.complete=false;inv.reason=children.reason;
+          inv.failures.push({item_id:String(parent),scope:'folder',reason:children.reason,status:children.status});
           if(children.items.length||children.reason!=='Blackboard denied access to this section.')inv.activity_complete=false;
         }
-        for(const child of children.items){if(known.has(child.id))continue;known.add(child.id);child.parentId||=parent;inv.items.push(child);if(child.hasChildren||/folder|lesson/.test(WBCore.handler(child)))queue.push(child.id);}
-      }if(queue.length||inv.items.length>=5000){inv.complete=false;inv.activity_complete=false;inv.reason='Course exceeds the crawl limit.';}
+        for(const child of children.items){
+          if(known.has(child.id)){const existing=inv.items.find(r=>r.id===child.id);if(existing&&!existing.parentId)existing.parentId=parent;continue;}
+          known.add(child.id);child.parentId||=parent;inv.items.push(child);if(child.hasChildren||/folder|lesson/.test(WBCore.handler(child)))queue.push(child.id);
+        }
+      }if(queue.length||inv.items.length>=5000){
+        inv.complete=false;inv.activity_complete=false;inv.reason='Course exceeds the crawl limit.';
+        for(const item_id of queue.length?queue:[''])inv.failures.push({item_id:String(item_id),scope:item_id?'folder':'course',reason:inv.reason});
+      }
     }
     return inv;
   }
   async course(course,full,retry){
     const cid=course.id,id=encodeURIComponent(cid),base=`/learn/api/public/v1/courses/${id}/contents`,old=this.model.cache[cid]||{records:{}};
     const inv=this.inventories?.get(cid)||await this.inventory(course);
-    const records=structuredClone(old.records||{}),seen=new Set(),reasons=inv.complete?[]:[inv.reason];let complete=inv.complete;
+    const records=structuredClone(old.records||{}),seen=new Set(),pathItems=[...inv.items];
+    const failures=[...(inv.failures||(inv.complete?[]:[{item_id:'',scope:'course',reason:inv.reason}]))];let complete=inv.complete;
     for(const raw of inv.items){
       this.check();const iid=String(raw.id),previous=records[iid],rev=WBCore.revision(raw);seen.add(iid);
       if(!full&&previous?.verified&&rev&&JSON.stringify(previous.revision)===JSON.stringify(rev)){
         previous.missing=0;this.model.stats.reused++;continue;
       }
-      let item=raw;if(!item.title){const detail=await this.request(base+'/'+encodeURIComponent(iid)+'?includeInActivityTracking=false');item=detail.status===200?detail.data:null;}
-      if(!item||!item.id){complete=false;reasons.push('Some changed details could not be read.');continue;}
+      let item=raw,detailStatus,detailReason='Item details could not be read.';
+      if(!item.title){
+        try{const detail=await this.request(base+'/'+encodeURIComponent(iid)+'?includeInActivityTracking=false');detailStatus=detail.status;item=detail.status===200?detail.data:null;}
+        catch(error){if(error.auth||this.cancelled)throw error;item=null;detailReason='The connection failed or timed out while reading item details.';}
+      }
+      if(!item||!item.id){complete=false;failures.push({item_id:iid,scope:'details',reason:detailReason,status:detailStatus});continue;}
+      pathItems.push({...raw,...item});
       const parent=WBCore.node(item,cid,this.origin),nodes=[parent];let verified=true;
       if(parent.kind!=='folder'){
         const result=await this.listing(base+'/'+encodeURIComponent(iid)+'/attachments');
         if(result.complete){for(const attachment of result.items){const node=WBCore.attachment(attachment,parent,this.origin);if(node){nodes.push(node);if(parent.kind==='assignment'&&!parent.attachments.some(a=>a.url===node.url))parent.attachments.push({name:node.name,url:node.url});}}}
-        else if(parent.kind==='file'){verified=false;complete=false;reasons.push('Some file attachment links could not be verified.');}
+        else if(parent.kind==='file'){verified=false;complete=false;failures.push({item_id:iid,scope:'attachments',reason:result.reason,status:result.status});}
         for(const [index,link] of (parent.attachments||[]).entries()){
           if(nodes.some(n=>n!==parent&&n.url===link.url))continue;
           const work=WBCore.isWork(link.url),extension=(new URL(link.url).pathname.match(/\.([a-z0-9]{1,8})$/i)||[])[1]||'';
@@ -272,7 +288,7 @@ globalThis.WBCrawler = class {
     }
     if(complete){for(const iid of Object.keys(records)){if(seen.has(iid))continue;records[iid].missing=(records[iid].missing||0)+1;if(records[iid].missing>=2){delete records[iid];this.model.stats.removed++;}else this.model.stats.pending_removal++;}}
     else for(const [iid,prior] of Object.entries(old.records||{}))if(records[iid])records[iid].missing=prior.missing||0;
-    this.model.cache[cid]={records,complete,inventory_complete:inv.complete,reasons:[...new Set(reasons)],checked:Date.now()};
+    this.model.cache[cid]={records,complete,inventory_complete:inv.complete,reasons:[...new Set(failures.map(f=>f.reason))],failures:WBCore.contentFailures(cid,pathItems,old.records,failures),checked:Date.now()};
     this.model.nodes=this.model.nodes.filter(n=>n.course_id!==cid).concat(Object.values(records).flatMap(r=>r.nodes));
     this.model.deadlines=WBCore.classify(this.model.deadlines||[],this.model.nodes,this.model.cache);
   }

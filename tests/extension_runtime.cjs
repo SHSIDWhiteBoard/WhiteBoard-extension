@@ -48,6 +48,30 @@ async function main() {
   assert.equal(core.safeURL('javascript:alert(1)',origin),'');
   assert.equal(core.safeURL('/rubric.pdf#page=2',origin),origin+'/rubric.pdf#page=2');
   assert.equal(core.revision({title:'no revision'}),null);
+  const failurePaths=core.contentFailures('math',[
+    {id:'unit',title:'Unit <3>'},{id:'week',title:'Worksheets',parentId:'unit'},
+    {id:'file',parentId:'week'}, {id:'cycle',title:'Loop',parentId:'cycle'},
+  ],{file:{nodes:[{id:'math:file',name:'Saved.pdf',parent_id:'math:week'}]}},[
+    {item_id:'week',scope:'folder',reason:'Denied',status:403},
+    {item_id:'file',scope:'details',reason:'Unavailable',status:500},
+    {item_id:'week',scope:'folder',reason:'Denied',status:403},
+    {item_id:'',scope:'course',reason:'Unavailable'},
+    {item_id:'missing',scope:'folder',reason:'Unavailable'},
+    {item_id:'cycle',scope:'folder',reason:'Unavailable'},
+  ]);
+  assert.equal(failurePaths.length,5);
+  assert.equal(failurePaths[0].path.join(' / '),'Course contents / Unit <3> / Worksheets');
+  assert.equal(failurePaths[1].path.join(' / '),'Course contents / Unit <3> / Worksheets / Saved.pdf');
+  assert.equal(failurePaths[2].path.join(' / '),'Course contents');
+  assert.equal(failurePaths[3].path.at(-1),'Item missing');
+  assert.equal(failurePaths[4].path.length,3); // Malformed parent cycles cannot loop forever.
+  const listingEngine=new Engine(origin,async()=>({}));
+  listingEngine.request=async path=>{if(path==='/first')return {status:200,data:{results:[{id:'kept'}],paging:{nextPage:'/failed'}}};throw Error('Network unavailable');};
+  const partialListing=await listingEngine.listing('/first');
+  assert.equal(partialListing.complete,false);assert.equal(partialListing.items[0].id,'kept');
+  assert.match(partialListing.reason,/connection failed or timed out/);
+  listingEngine.request=async()=>{const e=Error('Session expired');e.auth=true;throw e;};
+  await assert.rejects(listingEngine.listing('/first'),e=>e.auth===true);
   const now=Date.now(),cutoff=core.yearAgo(now);
   const old={id:'old',course_id:'math',content_id:'old',title:'Old assignment',kind:'assignment',ts:cutoff-1,status:'todo'};
   const current={...old,id:'current',ts:now/1000};
