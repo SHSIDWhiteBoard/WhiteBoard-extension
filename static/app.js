@@ -4,10 +4,13 @@ let pageSize = 10;
 const CONTENTS_PAGE_SIZE = 100;
 let pages = {};
 let gradesSort = "deadline-desc";
-let completedSort = { key: 'date', dir: -1 };
+const assignmentSorts = {
+  todo: {key:'date', dir:1}, submitted: {key:'date', dir:-1},
+  'assignments-submitted': {key:'date', dir:-1}, 'assignments-search': {key:'date', dir:1},
+};
 const gradeMeters = new Map();
 let query = { assignments: "", grades: "", courses: "", contents: "" };
-let openFolders = { todo: true, now:true, upcoming:true, overdue:true, archived:false, submitted: false, graded: true, pending: true };
+let openFolders = { todo: true, submitted: true, graded: true, pending: true };
 let hideEvents = false;
 let busy = false;
 let feedback = null;
@@ -548,14 +551,15 @@ function onClick(event) {
     paintPage();
     return;
   }
-  const completedSortBtn = source.closest('[data-completed-sort]');
-  if (completedSortBtn) {
-    const key = completedSortBtn.dataset.completedSort;
-    if (!['name', 'course', 'date'].includes(key)) return;
-    completedSort = {key, dir: completedSort.key === key ? -completedSort.dir : 1};
-    pages.submitted = 0; pages['assignments-submitted'] = 0;
+  const assignmentSortBtn = source.closest('[data-assignment-sort]');
+  if (assignmentSortBtn) {
+    const key = assignmentSortBtn.dataset.assignmentSort, list = assignmentSortBtn.dataset.assignmentList;
+    if (!['name', 'course', 'date'].includes(key) || !Object.hasOwn(assignmentSorts, list)) return;
+    const sort = assignmentSorts[list];
+    assignmentSorts[list] = {key, dir: sort.key === key ? -sort.dir : 1};
+    pages[list] = 0;
     paintListRoot();
-    document.querySelector(`[data-completed-sort="${key}"]`)?.focus();
+    document.querySelector(`[data-assignment-list="${list}"][data-assignment-sort="${key}"]`)?.focus();
     return;
   }
   const sortBtn = source.closest("[data-sort]");
@@ -746,7 +750,7 @@ function onInput(event) {
     const key = event.target.dataset.key;
     query[key] = event.target.value;
     pages[key] = 0;
-    if (key === 'assignments') { pages.submitted = 0; pages['assignments-submitted'] = 0; }
+    if (key === 'assignments') Object.keys(assignmentSorts).forEach(list => { pages[list] = 0; });
     paintListRoot();
     return;
   }
@@ -1468,7 +1472,7 @@ function byDueSoonest(a, b) {
 
 function assignmentItems(mode) {
   reapplyManualMarks();
-  const needle = query.assignments.toLowerCase();
+  const needle = query.assignments.trim().toLowerCase();
   let items = (state.assignments || []).filter((item) =>
     keptByHistory(item)
     && `${item.title} ${item.course}`.toLowerCase().includes(needle)
@@ -1638,24 +1642,19 @@ function changeAssignments(action, ids) {
 function assignmentFolders(mode) {
   const items = assignmentItems(mode);
   const card = (item) => assignCard(item, true);
-  if (mode === "submitted") return completedAssignments(items, 'assignments-submitted');
+  if (mode === "submitted") return assignmentTable(items, 'assignments-submitted');
   if (mode === "ignored") {
     return items.length ? paged("assignments-ignored", items, card) : `<p class="empty">No ignored assignments.</p>`;
   }
-  const now=Date.now()/1000, archiveBefore=now-180*86400;
+  if (query.assignments.trim()) return `<p class="muted">${items.length} results · Completed and not yet completed</p>${assignmentTable(items, 'assignments-search', 'Search results')}`;
   const todo = items.filter(item=>item.status !== "submitted");
-  const current=todo.filter(item=>!item.ts || item.ts>=archiveBefore);
-  const dueNow=current.filter(item=>item.ts>=now && item.ts<now+86400);
-  const upcoming=current.filter(item=>!item.ts || item.ts>=now+86400);
-  const overdue=current.filter(item=>item.ts && item.ts<now).sort((a,b)=>b.ts-a.ts);
-  const archived=todo.filter(item=>item.ts && item.ts<archiveBefore).sort((a,b)=>b.ts-a.ts);
   const done=items.filter(item=>item.status === "submitted");
-  const completed = `<section class="folder"><button data-folder="submitted">Completed · ${done.length}</button><div class="body">${openFolders.submitted ? completedAssignments(done) : ''}</div></section>`;
-  return `<p class="muted">${items.length} results · Older work stays available in Archived (over 6 months old).</p>${folder("now","Due in 24 hours",dueNow,card)}${folder("upcoming","Upcoming and undated",upcoming,card)}${folder("overdue","Overdue",overdue,card)}${folder("archived","Archived",archived,card)}${completed}`;
+  const group = (key, title, rows) => `<section class="folder"><button data-folder="${key}">${title} · ${rows.length}</button><div class="body">${openFolders[key] ? assignmentTable(rows, key, title) : ''}</div></section>`;
+  return group('todo', 'Not yet completed', todo) + group('submitted', 'Completed', done);
 }
 
-function sortCompletedAssignments(items) {
-  const {key, dir} = completedSort;
+function sortAssignmentRows(items, sort = assignmentSorts.submitted) {
+  const {key, dir} = sort;
   const text = (a, b) => String(a || '').localeCompare(String(b || ''), undefined, {numeric:true, sensitivity:'base'});
   return [...items].sort((a, b) => {
     if (key === 'date' && !a.ts !== !b.ts) return a.ts ? -1 : 1;
@@ -1664,26 +1663,29 @@ function sortCompletedAssignments(items) {
   });
 }
 
-function completedAssignments(items, key = 'submitted') {
-  if (!items.length) return '<p class="muted">No completed assignments match your search and filters.</p>';
-  const sorted = sortCompletedAssignments(items), size = pageSize;
+function assignmentTable(items, key = 'submitted', label = 'Completed assignments') {
+  if (!items.length) return '<p class="muted">No assignments match this list and your filters.</p>';
+  const sort = assignmentSorts[key];
+  const sorted = sortAssignmentRows(items, sort), size = pageSize;
   const page = Math.min(pages[key] || 0, Math.max(0, Math.ceil(sorted.length / size) - 1));
   pages[key] = page;
-  const header = (key, label) => {
-    const active = completedSort.key === key, ascending = completedSort.dir > 0;
-    return `<th scope="col" aria-sort="${active ? ascending ? 'ascending' : 'descending' : 'none'}"><button type="button" data-completed-sort="${key}" aria-label="Sort by ${label}">${label}${active ? ascending ? ' ↑' : ' ↓' : ''}</button></th>`;
+  const header = (column, label) => {
+    const active = sort.key === column, ascending = sort.dir > 0;
+    return `<th scope="col" aria-sort="${active ? ascending ? 'ascending' : 'descending' : 'none'}"><button type="button" data-assignment-list="${key}" data-assignment-sort="${column}" aria-label="Sort by ${label}">${label}${active ? ascending ? ' ↑' : ' ↓' : ''}</button></th>`;
   };
   const rows = sorted.slice(page * size, page * size + size).map(item => {
     const open = item.url ? actionButton(`data-open="${escapeAttr(item.url)}" data-title="${escapeAttr(item.title || '')}" data-id="${escapeAttr(item.id)}"`, 'Open', 'open') : '';
-    const undo = item.manual ? actionButton(`data-assign-undo="${escapeAttr(item.id)}"`, 'Undo', 'undo') : '';
-    return `<tr>
-      ${selectMode ? `<td class="completed-select"><input type="checkbox" data-assign-select="${escapeAttr(item.id)}" aria-label="Select ${escapeAttr(item.title)}" ${selectedAssignments.has(item.id) ? 'checked' : ''} /></td>` : ''}
-      <td><button class="completed-name" type="button" data-go="/assignments/${encodeURIComponent(item.assignment_id || item.id)}">${escapeHtml(item.title)}</button><div class="muted">${item.manual ? 'Done locally' : 'Submitted on Blackboard'}</div></td>
-      <td>${escapeHtml(item.course || '')}</td><td>${escapeHtml(item.ts ? item.when || item.when_date || '' : 'No date')}</td>
-      <td><div class="completed-actions">${undo}${open}${actionButton(`data-assign-ignore="${escapeAttr(item.id)}"`, 'Ignore', 'ignore')}</div></td>
+    const done = item.status === 'submitted';
+    const mark = done ? item.manual ? actionButton(`data-assign-undo="${escapeAttr(item.id)}"`, 'Undo', 'undo') : ''
+      : actionButton(`data-assign-mark="${escapeAttr(item.id)}"`, 'Mark done', 'submitted', 'mark-btn');
+    return `<tr class="${done ? 'assignment-done' : 'assignment-undone'}" data-assignment-row="${escapeAttr(item.id)}" ${done ? '' : `style="--deadline-color:${escapeAttr(colorForDue(item.ts))}"`}>
+      ${selectMode ? `<td class="assignment-select"><input type="checkbox" data-assign-select="${escapeAttr(item.id)}" aria-label="Select ${escapeAttr(item.title)}" ${selectedAssignments.has(item.id) ? 'checked' : ''} /></td>` : ''}
+      <td><button class="assignment-name" type="button" data-go="/assignments/${encodeURIComponent(item.assignment_id || item.id)}">${escapeHtml(item.title)}</button><div class="muted">${done ? item.manual ? 'Done locally' : 'Submitted on Blackboard' : 'Not yet completed'}</div></td>
+      <td>${escapeHtml(item.course || '')}</td><td>${escapeHtml(item.ts ? item.when || item.when_date || '' : 'No date')}${!done && item.ts ? `<div class="countdown" data-due="${item.ts}">${escapeHtml(formatCountdown(item.ts))}</div>` : ''}</td>
+      <td><div class="assignment-actions">${mark}${open}${actionButton(`data-assign-ignore="${escapeAttr(item.id)}"`, 'Ignore', 'ignore')}</div></td>
     </tr>`;
   }).join('');
-  return `${pager(key, sorted.length, page, size)}<div class="completed-table-wrap"><table class="completed-table" aria-label="Completed assignments"><thead><tr>${selectMode ? '<th class="completed-select" scope="col">Select</th>' : ''}${header('name', 'Name')}${header('course', 'Course')}${header('date', 'Due date')}<th scope="col">Actions</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  return `${pager(key, sorted.length, page, size)}<div class="assignment-table-wrap"><table class="assignment-table" aria-label="${escapeAttr(label)}"><thead><tr>${selectMode ? '<th class="assignment-select" scope="col">Select</th>' : ''}${header('name', 'Name')}${header('course', 'Course')}${header('date', 'Due date')}<th scope="col">Actions</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 function assignmentView(id) {
@@ -3290,6 +3292,8 @@ function tickCountdowns() {
     if (node.dataset.band === band) return;
     node.dataset.band = band;
     node.style.color = "var(--text)";
+    const row = node.closest('.assignment-undone');
+    if (row) row.style.setProperty('--deadline-color', band);
     const card = node.closest(".assign");
     if (card && !card.classList.contains("event") && !card.classList.contains("dimmed")) {
       card.style.borderColor = band;

@@ -204,18 +204,21 @@ h3 { margin: 18px 0 8px; font-size: 16px; }
   font-weight: 600; position: relative; overflow: hidden;
 }
 .folder .body { padding: 0 12px 12px; }
-.completed-table-wrap { overflow-x: auto; }
-.completed-table { width: 100%; min-width: 680px; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
-.completed-table th, .completed-table td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
-.completed-table th { color: var(--muted); background: #f8fafc; font-size: 12px; }
-.completed-table tbody tr:nth-child(even) { background: #f8fafc; }
-.completed-table th button, .completed-name { border: 0; background: transparent; color: inherit; font: inherit; text-align: left; padding: 4px 0; }
-.completed-table th button, .completed-name { font-weight: 600; }
-.completed-name:hover { color: var(--accent); text-decoration: underline; }
-.completed-table .muted { font-size: 11px; }
-.completed-table .completed-select { width: 54px; }
-.completed-actions { display: flex; flex-wrap: wrap; gap: 4px; }
-.completed-actions .outline-btn { border: 0; background: transparent; padding: 4px; font-size: 12px; }
+.assignment-table-wrap { overflow-x: auto; }
+.assignment-table { width: 100%; min-width: 680px; border-collapse: collapse; table-layout: fixed; font-size: 13px; background: white; }
+.assignment-table th, .assignment-table td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.assignment-table th { color: var(--muted); background: #f8fafc; font-size: 12px; }
+.assignment-table tbody tr:nth-child(even) { background: #f8fafc; }
+.assignment-table tbody tr.assignment-undone { background: color-mix(in srgb, var(--deadline-color) 9%, white); }
+.assignment-undone > td:first-child { box-shadow: inset 4px 0 var(--deadline-color); padding-left: 12px; }
+.assignment-table .countdown { font: inherit; font-size: 12px; margin-top: 3px; white-space: normal; }
+.assignment-table th button, .assignment-name { border: 0; background: transparent; color: inherit; font: inherit; text-align: left; padding: 4px 0; }
+.assignment-table th button, .assignment-name { font-weight: 600; }
+.assignment-name:hover { color: var(--accent); text-decoration: underline; }
+.assignment-table .muted { font-size: 11px; }
+.assignment-table .assignment-select { width: 54px; }
+.assignment-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.assignment-actions .outline-btn { border: 0; background: transparent; padding: 4px; font-size: 12px; }
 .grades-search { margin: 20px 0 16px; }
 .grades-search label { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
 .grades-search .search {

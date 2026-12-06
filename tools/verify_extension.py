@@ -99,22 +99,37 @@ def main():
             assert frame().evaluate('state.graded.some(g=>g.label==="8 / 10")')
             assert frame().evaluate('state.assignments[0].status==="submitted"')
             ui.locator('nav [data-go="/assignments"]').click()
-            ui.locator('[data-folder="submitted"]').click()
-            assert ui.locator('.completed-table tbody tr').count()==2
-            ui.locator('[data-completed-sort="name"]').click()
-            assert ui.locator('.completed-name').first.inner_text()=='Essay'
-            ui.locator('[data-completed-sort="name"]').click()
-            assert ui.locator('.completed-name').first.inner_text()=='Old work'
-            ui.locator('[data-completed-sort="date"]').click()
-            assert ui.locator('.completed-name').first.inner_text()=='Old work'
-            ui.locator('[data-completed-sort="date"]').click()
-            assert ui.locator('.completed-name').first.inner_text()=='Essay'
-            assert ui.locator('th[aria-sort="descending"]').inner_text()=='Due date ↓'
-            ui.locator('.completed-table').screenshot(path=str(ROOT/'build/completed-assignments.png'))
-            ui.locator('.completed-name').first.click()
+            completed=ui.get_by_role('table',name='Completed',exact=True)
+            completed.wait_for()
+            assert ui.locator('#list-root .folder').count()==2
+            assert ui.locator('.assignment-undone').count()==1
+            assert completed.locator('tbody tr').count()==2
+            overdue_color=ui.locator('.assignment-undone').evaluate('(e)=>getComputedStyle(e).getPropertyValue("--deadline-color")')
+            assert overdue_color=='#9f1239'
+            completed.locator('[data-assignment-sort="name"]').click()
+            assert completed.locator('.assignment-name').first.inner_text()=='Essay'
+            completed.locator('[data-assignment-sort="name"]').click()
+            assert completed.locator('.assignment-name').first.inner_text()=='Old work'
+            completed.locator('[data-assignment-sort="date"]').click()
+            assert completed.locator('.assignment-name').first.inner_text()=='Old work'
+            completed.locator('[data-assignment-sort="date"]').click()
+            assert completed.locator('.assignment-name').first.inner_text()=='Essay'
+            assert completed.locator('th[aria-sort="descending"]').inner_text()=='Due date ↓'
+            ui.locator('#list-root').screenshot(path=str(ROOT/'build/assignment-lists.png'))
+            ui.locator('#list-search').fill('Math')
+            assert ui.locator('.assignment-table').count()==1
+            assert ui.locator('.assignment-table tbody tr').count()==3
+            assert ui.locator('.assignment-undone').evaluate('(e)=>getComputedStyle(e).getPropertyValue("--deadline-color")')==overdue_color
+            assert ui.locator('.assignment-done').count()==2
+            ui.locator('#list-root').screenshot(path=str(ROOT/'build/assignment-search.png'))
+            ui.locator('#list-search').fill('no such assignment')
+            assert ui.locator('[data-assignment-row]').count()==0
+            ui.locator('#list-search').fill('')
+            assert ui.locator('.assignment-table').count()==2
+            completed.locator('.assignment-name').first.click()
             ui.locator('.assignment-back').click()
-            assert ui.locator('.completed-table').is_visible()
-            print('Completed assignment table, sortable headers and detail navigation passed.',flush=True)
+            assert completed.is_visible()
+            print('Two assignment lists, combined search, deadline colors, sorting and detail navigation passed.',flush=True)
             for route in ['/assignments','/calendar','/grades','/contents','/settings','/home']:
                 ui.locator('nav [data-go="'+route+'"]').click();assert ui.locator('#page-body').inner_text().strip()
             ui.locator('nav [data-go="/grades"]').click()
@@ -229,6 +244,8 @@ def main():
             assert not frame().evaluate("state.assignments.find(a=>a.id==='recent-overdue').finished")
             ui.locator('#assign-mark-late').click();assert_popup();ui.locator('#mark-late-confirm').click()
             frame().wait_for_function("()=>state.assignments.find(a=>a.id==='recent-overdue').finished")
+            assert ui.locator('.assignment-undone').count()==0
+            assert ui.locator('.assignment-done').count()==3
             ui.locator('#sidebar-toggle').click();ui.locator('#shell:not(.sidebar-collapsed)').wait_for()
             ui.locator('#filter-new').click();assert_popup()
             ui.locator('#filter-name').fill('Popup regression')
@@ -318,8 +335,8 @@ def main():
             ui.locator('#refresh').click();finished();assert not frame().evaluate('state.content_nodes.some(n=>n.name==="Changed.pdf")')
             print('Changed content, failed-scope retention and two-check removal passed.',flush=True)
             ui.locator('nav [data-go="/assignments"]').click()
-            if not ui.locator('.completed-table').is_visible():ui.locator('[data-folder="submitted"]').click()
-            ui.locator('.completed-name').filter(has_text='Essay').first.click()
+            if not ui.get_by_role('table',name='Completed',exact=True).is_visible():ui.locator('[data-folder="submitted"]').click()
+            ui.locator('.assignment-name').filter(has_text='Essay').first.click()
             assert 'Explain your reasoning.' in ui.locator('#page-body').inner_text()
             assert 'Rubric' in ui.locator('#page-body').inner_text()
             assert ui.locator('.assignment-back').evaluate('(e)=>getComputedStyle(e).fontWeight==="700" && parseFloat(getComputedStyle(e).fontSize)>=16 && e.offsetHeight>=44')
