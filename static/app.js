@@ -552,6 +552,17 @@ function onClick(event) {
     document.querySelector(`[data-assignment-list="${list}"][data-assignment-sort="${key}"]`)?.focus();
     return;
   }
+  const gradeSortBtn = source.closest('[data-grade-sort]');
+  if (gradeSortBtn) {
+    const key = gradeSortBtn.dataset.gradeSort;
+    if (!['name', 'course', 'deadline', 'posted', 'score', 'status', 'feedback'].includes(key)) return;
+    const [previous, direction] = gradesSort.split('-');
+    gradesSort = `${key}-${previous === key && direction === 'asc' ? 'desc' : 'asc'}`;
+    pages.grades = 0;
+    paintListRoot();
+    document.querySelector(`[data-grade-sort="${key}"]`)?.focus();
+    return;
+  }
   const sortBtn = source.closest("[data-sort]");
   if (sortBtn) {
     const key = sortBtn.dataset.sort;
@@ -747,12 +758,6 @@ function onInput(event) {
 }
 
 function onChange(event) {
-  if (event.target.id === "grades-sort") {
-    gradesSort = event.target.value;
-    pages.graded = 0; pages.pending = 0;
-    Object.keys(pages).filter(key => key.startsWith('grades-')).forEach(key => { pages[key] = 0; });
-    paintListRoot(); return;
-  }
   if (event.target.id === "contents-course-mode") {
     contentsCourseMode = event.target.value;
     pages["contents-search"] = 0;
@@ -1707,15 +1712,23 @@ function gradesView() {
       <label for="list-search">Search grades</label>
       <input class="search" type="search" id="list-search" data-key="grades" placeholder="Search assignments, courses, scores, or feedback" value="${escapeAttr(query.grades || '')}" aria-controls="list-root" />
     </div>
-    <div class="row"><label for="grades-sort">Sort grades by</label><select id="grades-sort">${[
-      ["name-asc", "Name: A–Z"], ["name-desc", "Name: Z–A"],
-      ["course-asc", "Course: A–Z"], ["course-desc", "Course: Z–A"],
-      ["deadline-desc", "Deadline: newest first"], ["deadline-asc", "Deadline: oldest first"],
-    ].map(([value, label]) => `<option value="${value}" ${gradesSort === value ? "selected" : ""}>${label}</option>`).join("")}</select></div>
-    <p class="muted">Grouped by course. Sort applies within each course's graded and pending lists. Missing deadlines appear last.</p>
     ${lines}
+    <p class="muted">Click a column heading to sort all grades. Scores with totals are compared as percentages; scores without totals use their numeric value. Missing dates and nonnumeric scores appear last.</p>
     <div id="list-root">${gradesLists()}</div>
     ${feedback ? feedbackModal() : ""}`;
+}
+
+function gradeSortScore(grade) {
+  if (grade.grade_status === 'Submitted, not graded') return null;
+  const numeric = value => value !== null && value !== undefined && String(value).trim() !== '' && Number.isFinite(Number(value)) ? Number(value) : null;
+  const label = String(grade.label ?? '').trim();
+  const fraction = /^([-+]?(?:\d+(?:\.\d*)?|\.\d+))\s*\/\s*(\d+(?:\.\d*)?|\.\d+)$/.exec(label);
+  const earned = numeric(grade.points_earned) ?? (fraction ? Number(fraction[1]) : numeric(label));
+  const possible = numeric(grade.points_possible) ?? (fraction ? Number(fraction[2]) : null);
+  if (earned !== null && possible > 0) return earned / possible * 100;
+  if (fraction || possible !== null) return null;
+  const percent = /^([-+]?(?:\d+(?:\.\d*)?|\.\d+))\s*%$/.exec(label);
+  return percent ? Number(percent[1]) : earned;
 }
 
 function sortGrades(items) {
@@ -1724,34 +1737,33 @@ function sortGrades(items) {
   const text = (a, b) => String(a || "").localeCompare(String(b || ""), undefined, {numeric:true, sensitivity:"base"});
   return [...items].sort((a, b) => {
     let order = 0;
-    if (key === "deadline") {
-      const left = a.deadline_ts || 0, right = b.deadline_ts || 0;
-      if (!left !== !right) return left ? -1 : 1;
-      order = left - right;
-    } else order = text(key === "course" ? a.course : a.title, key === "course" ? b.course : b.title);
+    if (['deadline', 'posted', 'score'].includes(key)) {
+      const value = grade => key === 'score' ? gradeSortScore(grade) : (key === 'posted' ? grade.posted : grade.deadline_ts) || null;
+      const left = value(a), right = value(b);
+      if ((left === null) !== (right === null)) return left === null ? 1 : -1;
+      order = key === 'score' && left === null && right === null ? text(a.label, b.label) : (left ?? 0) - (right ?? 0);
+    } else {
+      const field = {name:'title', course:'course', status:'grade_status', feedback:'note'}[key] || 'title';
+      if (key === 'feedback' && !a.note !== !b.note) return a.note ? -1 : 1;
+      order = text(a[field], b[field]);
+    }
     return dir * order || text(a.course, b.course) || text(a.title, b.title) || text(a.id, b.id);
   });
 }
 
 function gradesLists() {
-  const needle = query.grades.toLowerCase();
-  const match = (grade) => inActiveFilter(grade.course_id) && `${grade.title} ${grade.course} ${grade.label} ${grade.note}`.toLowerCase().includes(needle);
-  const groups = new Map();
-  for (const [kind, items] of [['graded', state.graded], ['pending', state.pending]]) {
-    for (const grade of items.filter(match)) {
-      if (!groups.has(grade.course_id)) groups.set(grade.course_id, {id:grade.course_id, name:grade.course || 'Other', graded:[], pending:[]});
-      groups.get(grade.course_id)[kind].push(grade);
-    }
-  }
-  const courses = [...groups.values()].sort((a,b) => a.name.localeCompare(b.name, undefined, {numeric:true, sensitivity:'base'}) * (gradesSort === 'course-desc' ? -1 : 1));
-  return courses.map(course => {
-    const list = (kind, title) => {
-      const key = `grades-${encodeURIComponent(course.id)}-${kind}`;
-      if (!(key in openFolders)) openFolders[key] = true;
-      return folder(key, title, sortGrades(course[kind]), gradeCard);
-    };
-    return `<section class="grade-course"><h3>${escapeHtml(course.name)}</h3>${list('graded','Graded')}${list('pending','Submitted, not graded')}</section>`;
-  }).join('') || '<p class="empty">No grades match your search and course filters.</p>';
+  const needle = query.grades.trim().toLowerCase();
+  const items = [...(state.graded || []).map(grade => ({...grade, grade_status:'Graded'})),
+    ...(state.pending || []).map(grade => ({...grade, grade_status:'Submitted, not graded'}))]
+    .filter(grade => inActiveFilter(grade.course_id) && `${grade.title} ${grade.course} ${grade.label} ${grade.note || ''} ${grade.grade_status}`.toLowerCase().includes(needle));
+  if (!items.length) return '<p class="empty">No grades match your search and course filters.</p>';
+  const sorted = sortGrades(items), size = pageSize;
+  const page = Math.min(pages.grades || 0, Math.max(0, Math.ceil(items.length / size) - 1));
+  pages.grades = page;
+  const [key, direction] = gradesSort.split('-');
+  const headers = [['name','Name'],['course','Course'],['deadline','Due date'],['posted','Posted'],['score','Score'],['status','Status'],['feedback','Feedback']].map(([column,label]) =>
+    `<th scope="col" aria-sort="${column === key ? direction === 'asc' ? 'ascending' : 'descending' : 'none'}"><button type="button" data-grade-sort="${column}" aria-label="Sort by ${label}">${label}${column === key ? direction === 'asc' ? ' ↑' : ' ↓' : ''}</button></th>`).join('');
+  return `${pager('grades', items.length, page, size)}<div class="grades-table-wrap"><table class="grades-table" aria-label="Grades"><thead><tr>${headers}<th scope="col">Open</th></tr></thead><tbody>${sorted.slice(page * size, page * size + size).map(gradeCard).join('')}</tbody></table></div>`;
 }
 
 function courseView(id) {
@@ -2759,11 +2771,14 @@ function assignCard(item, withActions) {
 function gradeCard(grade) {
   const button = grade.note ? `<button class="text-btn" data-feedback="${escapeAttr(grade.id)}">View feedback</button>` : "";
   const open = grade.url ? `<button class="text-btn with-icon" type="button" data-open="${escapeAttr(grade.url)}" data-title="${escapeAttr(grade.title)}" aria-label="${escapeAttr((grade.open_label || 'Open in Blackboard') + ': ' + grade.title)}">${openSvg()}<span>${escapeHtml(grade.open_label || "Open in Blackboard")}</span></button>` : "";
-  return `<article class="grade-row">
-    <div class="grade-details"><strong>${escapeHtml(grade.title)}</strong><div class="muted"><span data-go="/courses/${encodeURIComponent(grade.course_id)}">${escapeHtml(grade.course)}</span> · ${escapeHtml(grade.due)}</div><div class="muted">${escapeHtml(grade.deadline || "Deadline unavailable")}</div></div>
-    <strong class="grade-score">${escapeHtml(grade.label)}</strong>
-    <div class="grade-actions">${open}${button}</div>
-  </article>`;
+  return `<tr class="grade-row">
+    <td><strong>${escapeHtml(grade.title)}</strong></td>
+    <td><button class="grade-course-link" type="button" data-go="/courses/${encodeURIComponent(grade.course_id)}">${escapeHtml(grade.course)}</button></td>
+    <td>${escapeHtml(grade.deadline || 'Deadline unavailable')}</td><td>${escapeHtml(grade.due || 'Posted date unavailable')}</td>
+    <td class="grade-score"><strong>${escapeHtml(grade.label)}</strong></td><td>${escapeHtml(grade.grade_status || 'Graded')}</td>
+    <td><span class="grade-feedback" title="${escapeAttr(grade.note || '')}">${escapeHtml(grade.note || '—')}</span><div class="grade-actions">${button}</div></td>
+    <td class="grade-actions">${open}</td>
+  </tr>`;
 }
 
 function folder(key, title, items, renderItem) {

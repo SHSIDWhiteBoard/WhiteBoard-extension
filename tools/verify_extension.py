@@ -173,6 +173,28 @@ def main():
             frame().wait_for_function("()=>document.querySelector('[data-bar]')?.getAnimations().some(a=>a.playState==='running')")
             frame().wait_for_function("()=>Math.abs(document.querySelector('[data-bar]').getBoundingClientRect().width/document.querySelector('.bar').getBoundingClientRect().width-.8)<.01")
             page.screenshot(path=str(ROOT/'build/grade-bars.png'))
+            frame().evaluate('''()=>{
+                window.savedGradeLists={graded:state.graded,pending:state.pending};
+                state.graded=[...state.graded,{id:'extra',title:'Reading response',course:'English',course_id:'_20_1',label:'18 / 20',posted:100,deadline_ts:200,due:'Posted 1 Dec',deadline:'Due 4 Dec',note:'Strong analysis'}];
+                state.pending=[{id:'pending',title:'Draft',course:'Math',course_id:'_10_1',label:'Submitted',deadline:'Deadline unavailable'}];
+                paintPage();
+            }''')
+            assert ui.locator('.grades-table').count()==1
+            assert ui.locator('.grade-row').count()==3
+            assert ui.locator('#list-root [data-folder]').count()==0
+            assert ui.locator('[data-grade-sort]').count()==7
+            ui.locator('[data-grade-sort="score"]').click()
+            assert ui.locator('.grade-score').all_text_contents()==['8 / 10','18 / 20','Submitted']
+            ui.locator('[data-grade-sort="score"]').click()
+            assert ui.locator('.grade-score').all_text_contents()==['18 / 20','8 / 10','Submitted']
+            ui.locator('[data-grade-sort="status"]').click()
+            ui.locator('[data-grade-sort="status"]').click()
+            assert 'Draft' in ui.locator('.grade-row').first.inner_text()
+            ui.locator('.grades-table').screenshot(path=str(ROOT/'build/grades-list.png'))
+            frame().evaluate('''()=>{
+                Object.assign(state,window.savedGradeLists);delete window.savedGradeLists;gradesSort='deadline-desc';paintPage();
+            }''')
+            print('Single Grades table, seven sortable columns, mixed statuses and numeric score ordering passed.',flush=True)
             search=ui.get_by_role('searchbox',name='Search grades')
             assert search.evaluate('(e)=>e.offsetHeight>=52 && e.offsetWidth>=e.parentElement.clientWidth-2')
             assert ui.locator('.grade-row').count()==1
@@ -189,6 +211,7 @@ def main():
             original_viewport=page.viewport_size
             page.set_viewport_size({'width':760,'height':900})
             assert ui.locator('.grade-row').evaluate('(e)=>e.scrollWidth<=e.clientWidth')
+            assert ui.locator('.grades-table-wrap').evaluate('(e)=>e.getBoundingClientRect().right<=document.documentElement.clientWidth')
             assert search.evaluate('(e)=>e.getBoundingClientRect().right<=document.documentElement.clientWidth')
             page.screenshot(path=str(ROOT/'build/grades-narrow.png'))
             page.set_viewport_size(original_viewport)
@@ -346,6 +369,7 @@ def main():
             ui.locator('nav [data-go="/assignments"]').click()
             if not ui.get_by_role('table',name='Completed',exact=True).is_visible():ui.locator('[data-folder="submitted"]').click()
             ui.locator('.assignment-name').filter(has_text='Essay').first.click()
+            ui.locator('.assignment-back').wait_for()
             assert 'Explain your reasoning.' in ui.locator('#page-body').inner_text()
             assert 'Rubric' in ui.locator('#page-body').inner_text()
             assert ui.locator('.assignment-back').evaluate('(e)=>getComputedStyle(e).fontWeight==="700" && parseFloat(getComputedStyle(e).fontSize)>=16 && e.offsetHeight>=44')
