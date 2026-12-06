@@ -100,6 +100,18 @@ def main():
             assert frame().evaluate('state.assignments[0].status==="submitted"')
             for route in ['/assignments','/calendar','/grades','/contents','/settings','/home']:
                 ui.locator('nav [data-go="'+route+'"]').click();assert ui.locator('#page-body').inner_text().strip()
+            ui.locator('nav [data-go="/grades"]').click()
+            assert frame().evaluate('state.score_lines.length')==1
+            assert frame().evaluate('state.score_lines[0].percent')==80
+            frame().wait_for_function("()=>document.querySelector('[data-bar]')?.getAnimations().some(a=>a.playState==='running')")
+            frame().wait_for_function("()=>Math.abs(document.querySelector('[data-bar]').getBoundingClientRect().width/document.querySelector('.bar').getBoundingClientRect().width-.8)<.01")
+            page.screenshot(path=str(ROOT/'build/grade-bars.png'))
+            page.emulate_media(reduced_motion='reduce')
+            frame().evaluate('paintPage()')
+            frame().wait_for_function("()=>document.querySelector('[data-bar]')?.style.width==='80%'")
+            assert frame().evaluate("document.querySelector('[data-bar]').getAnimations().length") == 0
+            page.emulate_media(reduced_motion='no-preference')
+            print('Course grade percentages, animated bars and reduced-motion behavior passed.',flush=True)
             ui.locator('nav [data-go="/contents"]').click();ui.locator('#contents-search').fill('Practice.pdf')
             ui.locator('.file-row').filter(has_text='Practice.pdf').first.wait_for();assert frame().evaluate('state.content_nodes.filter(n=>n.name==="Practice.pdf").length')==2
             assert frame().evaluate('state.content_nodes.filter(n=>n.name==="Practice.pdf").every(n=>n.size_label==="2.0 KB")')

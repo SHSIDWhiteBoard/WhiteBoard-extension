@@ -88,7 +88,12 @@ denied folders do not count as available material; missing dates, network failur
 and truncated inventories keep a course included until its age can be verified.
 Empty courses use their course creation/modification date.
 
-Grades appear as each course finishes loading. A course with only total rows is
+Grades appear as each course finishes loading. Animated course bars show the
+total earned points divided by possible points for posted numeric grades.
+Pending work and grades without possible points are excluded. These are unweighted
+estimates; Blackboard's official totals may use different weighting. Existing
+cached numeric grades also populate the bars. Reduced-motion preferences are respected.
+A course with only total rows is
 a valid empty grade list. Failed grade requests retain that course's saved grades
 and do not block other courses. Use **Grades → Retry failed courses** to retry
 failed grades without repeating the whole crawl.

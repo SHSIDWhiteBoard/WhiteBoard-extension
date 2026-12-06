@@ -48,6 +48,27 @@ async function main() {
   assert.equal(core.safeURL('javascript:alert(1)',origin),'');
   assert.equal(core.safeURL('/rubric.pdf#page=2',origin),origin+'/rubric.pdf#page=2');
   assert.equal(core.revision({title:'no revision'}),null);
+  const scoreCourses=[{id:'math',name:'Math',ink:'#123456',fill:'#12345615'},{id:'empty',name:'No numeric grades'}];
+  const scoreGrades=[
+    {course_id:'math',title:'Essay',label:'8 / 10'},
+    {course_id:'math',title:'Quiz',label:'0',points_earned:0,points_possible:20},
+    {course_id:'math',title:'Awaiting score',label:'Submitted',points_earned:0,points_possible:100},
+    {course_id:'math',title:'Total',label:'999 / 1000'},
+    {course_id:'math',title:'Letter grade',label:'A'},
+    {course_id:'math',title:'Unknown maximum',label:'90'},
+    {course_id:'math',title:'Invalid denominator',label:'4 / 0'},
+    {course_id:'empty',title:'Pending',label:'Not graded'},
+  ];
+  const scores=core.courseScores(scoreCourses,scoreGrades);
+  assert.equal(scores.length,1);assert.equal(scores[0].percent,26.7);
+  assert.equal(scores[0].earned,8);assert.equal(scores[0].possible,30);
+  assert.equal(scores[0].ink,'#123456');
+  assert.equal(core.gradePoints({label:'80%'}),null);
+  assert.equal(core.gradePoints({label:'0',points_earned:null,points_possible:null}),null);
+  assert.equal(core.courseScores(scoreCourses,[{course_id:'math',label:'11 / 10'}])[0].percent,110);
+  const cachedScoreView=core.presentation({courses:scoreCourses,grades:scoreGrades},{course_colors:{math:'#abcdef'}},{},origin);
+  assert.equal(cachedScoreView.score_lines[0].percent,26.7);
+  assert.equal(cachedScoreView.score_lines[0].ink,'#abcdef');
   const failurePaths=core.contentFailures('math',[
     {id:'unit',title:'Unit <3>'},{id:'week',title:'Worksheets',parentId:'unit'},
     {id:'file',parentId:'week'}, {id:'cycle',title:'Loop',parentId:'cycle'},

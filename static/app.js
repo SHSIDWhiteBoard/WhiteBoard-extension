@@ -2845,14 +2845,15 @@ function ringSvg(percent) {
 }
 
 function animateMeters() {
-  requestAnimationFrame(() => {
+  // Let newly rendered meters paint at zero before setting their target widths.
+  requestAnimationFrame(() => requestAnimationFrame(() => {
     document.querySelectorAll("[data-bar]").forEach((bar) => {
-      bar.style.width = `${bar.dataset.bar}%`;
+      bar.style.width = `${Math.max(0, Math.min(100, Number(bar.dataset.bar) || 0))}%`;
     });
     document.querySelectorAll("[data-ring]").forEach((ring) => {
       ring.style.strokeDashoffset = ring.dataset.ring;
     });
-  });
+  }));
 }
 
 function feedbackModal() {

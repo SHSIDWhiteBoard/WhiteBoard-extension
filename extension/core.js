@@ -84,9 +84,11 @@ globalThis.WBCore = (()=>{
   }
   function grades(payload,cid,origin){return (rows(payload)||[]).filter(r=>r&&typeof r==='object').map(raw=>{
     const item=raw.item||raw.column||raw,course=String(raw.courseId||item.courseId||cid||''),score=pick(raw,'displayGrade','grade','score','text')??pick(item,'displayGrade','grade','score');
-    const value=score&&typeof score==='object'?pick(score,'displayGrade','score','value'):score;
+    const value=score&&typeof score==='object'?pick(score,'displayGrade','display','text','score','value'):score;
+    const points_earned=gradeNumber(pick(raw,'pointsEarned','points_earned','score'))??gradeNumber(pick(score,'score','value'))??gradeNumber(value);
+    const points_possible=gradeNumber(pick(raw,'pointsPossible','points_possible','possible','maxScore'))??gradeNumber(pick(item,'pointsPossible','points_possible','possible','maxScore')??item.grading?.possible)??gradeNumber(pick(score,'pointsPossible','possible'));
     return {id:course+':'+String(item.id||raw.columnId||raw.id||item.title||item.name),course_id:course,title:String(pick(item,'title','name','displayName','columnName')||'Grade'),
-      label:value===undefined||value===null?'Not graded':String(value),note:textHTML(raw.feedback||raw.feedbackToLearner||''),assignment_id:String(raw.contentId||item.contentId||''),
+      label:value===undefined||value===null?'Not graded':String(value),points_earned,points_possible,is_total:raw.isCalculated===true||item.isCalculated===true,note:textHTML(raw.feedback||raw.feedbackToLearner||''),assignment_id:String(raw.contentId||item.contentId||''),
       posted:stamp(raw.posted||raw.modified||raw.lastModified),url:origin+'/webapps/bb-mygrades-BBLEARN/myGrades?course_id='+encodeURIComponent(course)};
   });}
   function htmlGrades(html,cid,origin){
@@ -113,6 +115,32 @@ globalThis.WBCore = (()=>{
     const doc=new DOMParser().parseFromString(html,'text/html');
     // Totals-only courses are valid empty grade lists, not failed API requests.
     return !!doc.querySelector('.gradableRow,.itemRow,.sortable_item_row,.graded_item_row,.gradeRow,#grades_wrapper .noItems,#grades_wrapper .emptyMsg');
+  }
+  function gradeNumber(value){
+    if(typeof value!=='number'&&(typeof value!=='string'||!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim())))return null;
+    const number=Number(value);return Number.isFinite(number)?number:null;
+  }
+  function gradePoints(grade){
+    const label=String(grade.label??'').trim();
+    if(grade.is_total||/^(total|weighted total|running total|overall grade|总分|加权总分|总计|总成绩)$/i.test(grade.title||''))return null;
+    if(!label||/not graded|submitted|needs\s*grading|in progress|not submitted|未提交|未评分|已提交|待评分|待批改|需要评分/i.test(label)||/^(n\/a|none|[-—]+)$/i.test(label))return null;
+    const fraction=/^([-+]?(?:\d+(?:\.\d*)?|\.\d+))\s*\/\s*(\d+(?:\.\d*)?|\.\d+)$/.exec(label);
+    const earned=gradeNumber(grade.points_earned)??(fraction?Number(fraction[1]):gradeNumber(label));
+    const possible=gradeNumber(grade.points_possible)??(fraction?Number(fraction[2]):null);
+    return earned!==null&&possible!==null&&possible>0?{earned,possible}:null;
+  }
+  function courseScores(courses,grades){
+    const totals=new Map();
+    for(const grade of grades){
+      const points=gradePoints(grade);if(!points)continue;
+      const total=totals.get(grade.course_id)||{earned:0,possible:0};
+      total.earned+=points.earned;total.possible+=points.possible;totals.set(grade.course_id,total);
+    }
+    return courses.flatMap(course=>{
+      const total=totals.get(course.id);if(!total)return [];
+      const percent=Math.round(total.earned/total.possible*1000)/10;
+      return Number.isFinite(percent)?[{id:course.id,name:course.name,ink:course.ink,fill:course.fill,...total,percent}]:[];
+    });
   }
   function classify(deadlines,nodes,cache={}){return deadlines.map(raw=>{
     const matches=nodes.filter(n=>n.course_id===raw.course_id&&(raw.content_id?n.source_id===raw.content_id:n.name.toLowerCase()===raw.title.toLowerCase()));
@@ -169,10 +197,10 @@ globalThis.WBCore = (()=>{
     const failed=Object.entries(model.cache||{}).filter(([,v])=>v.complete===false).map(([id,v])=>({id,name:byId.get(id)?.name||id,reasons:v.reasons||['Course could not be verified.'],failures:v.failures||[]}));
     return {extension:true,user_name:model.user_name||'',username:model.username||'',base_url:origin,has_snapshot:!!model.user,auth_required:false,fetched_at:model.fetched_at?date(model.fetched_at):'Not yet refreshed',
       ...settings,page_size:settings.list_page_size||10,ui_font:settings.ui_font||'system',page_opener:'auto',offline:false,inactivity:settings.inactivity||'all',custom_filters:settings.custom_filters||[],active_custom_filter:settings.active_custom_filter||'',favorite_courses:settings.favorite_courses||[],contents_view_mode:settings.contents_view_mode||'tree',assignment_history:settings.assignment_history||'off',
-      courses,assignments,calendar,graded,pending,home_due:calendar.filter(d=>!d.finished&&!d.ignored&&(!d.ts||d.ts<now+7*86400)&&(d.kind!=='other'||d.ts>now||d.classification_pending)),home_grades:graded.slice(0,5),score_lines:[],course_pages:coursePages,content_nodes:nodes,content_count:nodes.length,content_loaded:true,files_indexed:!!model.files_indexed,partial:job.busy||failed.length>0,revision:job.revision||0,
+      courses,assignments,calendar,graded,pending,home_due:calendar.filter(d=>!d.finished&&!d.ignored&&(!d.ts||d.ts<now+7*86400)&&(d.kind!=='other'||d.ts>now||d.classification_pending)),home_grades:graded.slice(0,5),score_lines:courseScores(courses,grades),course_pages:coursePages,content_nodes:nodes,content_count:nodes.length,content_loaded:true,files_indexed:!!model.files_indexed,partial:job.busy||failed.length>0,revision:job.revision||0,
       content_health:{complete:!!model.files_indexed&&!failed.length,stats:{...model.stats,incomplete_courses:failed.length,unknown_sizes:nodes.filter(n=>n.kind==='file'&&n.size==null).length},courses:failed},content_notice:job.busy?'Saved links remain available while Blackboard is checked for changes.':failed.length?'Some course sections could not be verified. Saved files were retained.':'',
       errors:model.errors||{},deadline_colors:palette,google:{signed_in:false,sync_enabled:false,status:''},build:{version:WB_CONFIG.version,revision:'extension-preview',platform:'Chrome extension'},job};
   }
-  return {pick,rows,safeURL,stamp,date,yearAgo,modified,handler,isWork,revision,textHTML,resources,courseList,launch,calendar,node,attachment,grades,htmlGrades,gradePageComplete,classify,contentFailures,presentation};
+  return {pick,rows,safeURL,stamp,date,yearAgo,modified,handler,isWork,revision,textHTML,resources,courseList,launch,calendar,node,attachment,grades,htmlGrades,gradePageComplete,gradePoints,courseScores,classify,contentFailures,presentation};
 })();
 if(typeof module!=='undefined')module.exports=WBCore;
