@@ -1708,12 +1708,12 @@ function gradesView() {
     </div>`).join("");
   return `<h2>Grades</h2><p class="muted">Posted scores and submitted work waiting for a grade. Percentages are unweighted points estimates; Blackboard may use a different weighting.</p>
     ${state.errors?.grades ? `<button class="outline-btn" id="retry-failed-courses" ${loading ? 'disabled' : ''}>Retry failed courses</button>` : ''}
+    ${lines}
+    <p class="muted">Click a column heading to sort all grades. Scores with totals are compared as percentages; scores without totals use their numeric value. Missing dates and nonnumeric scores appear last.</p>
     <div class="grades-search">
       <label for="list-search">Search grades</label>
       <input class="search" type="search" id="list-search" data-key="grades" placeholder="Search assignments, courses, scores, or feedback" value="${escapeAttr(query.grades || '')}" aria-controls="list-root" />
     </div>
-    ${lines}
-    <p class="muted">Click a column heading to sort all grades. Scores with totals are compared as percentages; scores without totals use their numeric value. Missing dates and nonnumeric scores appear last.</p>
     <div id="list-root">${gradesLists()}</div>
     ${feedback ? feedbackModal() : ""}`;
 }
