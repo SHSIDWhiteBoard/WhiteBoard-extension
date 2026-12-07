@@ -259,7 +259,7 @@ globalThis.WBCrawler = class {
     const failures=[...(inv.failures||(inv.complete?[]:[{item_id:'',scope:'course',reason:inv.reason}]))];let complete=inv.complete;
     for(const raw of inv.items){
       this.check();const iid=String(raw.id),previous=records[iid],rev=WBCore.revision(raw);seen.add(iid);
-      if(!full&&previous?.verified&&rev&&JSON.stringify(previous.revision)===JSON.stringify(rev)){
+      if(!full&&previous?.verified&&previous.description_version===1&&rev&&JSON.stringify(previous.revision)===JSON.stringify(rev)){
         previous.missing=0;this.model.stats.reused++;continue;
       }
       let item=raw,detailStatus,detailReason='Item details could not be read.';
@@ -284,7 +284,7 @@ globalThis.WBCrawler = class {
       if(!verified&&previous){records[iid]={...previous,verified:false,missing:0};continue;}
       const oldNodes=new Map((previous?.nodes||[]).map(n=>[n.url,n]));
       for(const n of nodes){const prior=oldNodes.get(n.url);if(prior&&JSON.stringify(previous?.revision)===JSON.stringify(rev)){n.size=prior.size;n.size_checked=prior.size_checked;}}
-      records[iid]={revision:rev,verified,nodes,missing:0};this.model.stats[previous?'changed':'added']++;
+      records[iid]={revision:rev,verified,nodes,missing:0,description_version:1};this.model.stats[previous?'changed':'added']++;
     }
     if(complete){for(const iid of Object.keys(records)){if(seen.has(iid))continue;records[iid].missing=(records[iid].missing||0)+1;if(records[iid].missing>=2){delete records[iid];this.model.stats.removed++;}else this.model.stats.pending_removal++;}}
     else for(const [iid,prior] of Object.entries(old.records||{}))if(records[iid])records[iid].missing=prior.missing||0;

@@ -463,6 +463,23 @@ summary { cursor:pointer; padding:8px 0; font-weight:600; }
   .file-header, .file-row { grid-template-columns:24px 24px 38px minmax(100px,1fr) 65px 100px 28px; }
   #contents-root { overflow-x:auto; }
 }
+.assignment-description { line-height:1.6; overflow-wrap:anywhere; overflow-x:auto; }
+.assignment-description > :first-child { margin-top:0; }
+.assignment-description > :last-child { margin-bottom:0; }
+.assignment-description p { margin:0 0 1em; }
+.assignment-description :is(ul,ol) { padding-left:2em; margin:0.75em 0; }
+.assignment-description li { margin:0.25em 0; }
+.assignment-description :is(h1,h2,h3,h4,h5,h6) { line-height:1.3; margin:1em 0 0.5em; }
+.assignment-description h1 { font-size:1.6em; }
+.assignment-description h2 { font-size:1.4em; }
+.assignment-description h3 { font-size:1.2em; }
+.assignment-description table { border-collapse:collapse; margin:1em 0; }
+.assignment-description :is(th,td) { border:1px solid var(--border); padding:8px 12px; text-align:start; }
+.assignment-description th { font-weight:700; }
+.assignment-description blockquote { border-left:3px solid var(--border); margin:1em 0; padding-left:1em; }
+.assignment-description pre { white-space:pre-wrap; padding:12px; background:var(--page); border:1px solid var(--border); border-radius:6px; }
+.assignment-description img { max-width:100%; height:auto; }
+.assignment-description a[href] { color:var(--accent, #2563eb); text-decoration:underline; }
 .folder-link { border: 0; background: transparent; color: inherit; font: inherit; text-align: left; padding: 0; cursor: pointer; }
 .folder-link:focus-visible { outline: 2px solid var(--accent, #536dfe); outline-offset: 3px; }
 @media (max-width: 1050px) {

@@ -19,6 +19,18 @@ def main():
     with tempfile.TemporaryDirectory(prefix='whiteboard-mv3-test-') as directory:
         base=Path(directory);extension=build(base/'extension',ORIGIN)
         state={'user':'user-a','revision':'2026-12-01T00:00:00Z','name':'Practice.pdf','missing':False,'deny':False}
+        description_html = """<h2>Writing instructions</h2><p>Explain your <strong>reasoning.</strong></p>
+            <ol start="2"><li>Read the <em>source</em>.</li><li>Write an answer.<br>Check your work.</li></ol>
+            <table><thead><tr><th>Criterion</th><th>Points</th></tr></thead><tbody><tr><td>Evidence</td><td>10</td></tr></tbody></table>
+            <blockquote>Use your own words.</blockquote><pre><code>first line
+  second line</code></pre>
+            <p style="text-align:center;color:rgb(20, 60, 120);position:fixed;inset:0">Centered note</p>
+            <a href="/rubric.pdf" onclick="window.descriptionExecuted=true" data-go="/settings" id="refresh" class="overlay">Rubric</a>
+            <img src="/diagram.svg" alt="Example diagram" onerror="window.descriptionExecuted=true">
+            <script>window.descriptionExecuted=true</script><style>body{display:none}</style>
+            <a href="javascript:alert(1)">Unsafe link</a><img src="javascript:alert(1)">
+            <iframe src="/embedded"></iframe><form><button data-go="/settings">Injected control</button></form>
+            <svg onload="window.descriptionExecuted=true"><a href="javascript:alert(1)">SVG link</a></svg>"""
         calls=[];errors=[]
         def fixture(route):
             request=route.request;url=urlsplit(request.url);query=parse_qs(url.query);path=url.path
@@ -56,7 +68,7 @@ def main():
                 elif state['deny']:status=403;data={}
                 else:
                     values=[{'id':'_f_1','title':'Exercises','modified':'2026-12-01T00:00:00Z','hasChildren':True,'contentHandler':{'id':'resource/x-bb-folder'}},
-                            {'id':'_a_1','title':'Essay','modified':'2026-12-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-assignment'},'url':ORIGIN+'/webapps/blackboard/execute/displayIndividualContent?course_id='+path.split('/courses/')[1].split('/')[0]+'&content_id=_a_1','body':'<p>Explain your reasoning.</p><a href="/rubric.pdf">Rubric</a>'}]
+                            {'id':'_a_1','title':'Essay','modified':'2026-12-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-assignment'},'url':ORIGIN+'/webapps/blackboard/execute/displayIndividualContent?course_id='+path.split('/courses/')[1].split('/')[0]+'&content_id=_a_1','body':{'rawText':description_html}}]
                     if not state['missing']:values.append({'id':'_p_1','parentId':'_f_1','title':state['name'],'modified':state['revision'],'created':'2026-11-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-file'}})
                     data={'results':values}
             elif path.endswith('/children'):
@@ -67,6 +79,8 @@ def main():
             elif path.startswith('/learn/api/'):
                 status=404;data={}
             if data is not None:route.fulfill(status=status,content_type='application/json',body=json.dumps(data));return
+            if path.endswith('/diagram.svg'):
+                route.fulfill(content_type='image/svg+xml',body='<svg xmlns="http://www.w3.org/2000/svg" width="240" height="60"><rect width="240" height="60" fill="#dbeafe"/><text x="20" y="36">Example diagram</text></svg>');return
             if path.endswith('.pdf'):
                 route.fulfill(content_type='application/pdf',headers={'Content-Length':'1024'},body='x'*1024);return
             route.fulfill(content_type='text/html',headers={'Content-Security-Policy':"default-src 'self'; script-src 'self'; frame-src 'self'; style-src 'self' 'unsafe-inline'"},body='<html><body><h1>Original Blackboard</h1><button id="native-submit">Native submission</button></body></html>')
@@ -377,6 +391,31 @@ def main():
             ui.locator('.assignment-back').wait_for()
             assert 'Explain your reasoning.' in ui.locator('#page-body').inner_text()
             assert 'Rubric' in ui.locator('#page-body').inner_text()
+            rich=ui.locator('.assignment-description')
+            assert rich.locator('h2').inner_text()=='Writing instructions'
+            assert rich.locator('strong').inner_text()=='reasoning.'
+            assert rich.locator('ol').get_attribute('start')=='2'
+            assert rich.locator('li').count()==2 and rich.locator('tbody td').count()==2
+            assert rich.locator('pre').inner_text()=='first line\n  second line'
+            assert rich.locator('img').count()==1
+            assert rich.locator('img').get_attribute('src')==ORIGIN+'/diagram.svg'
+            assert rich.locator('script,style,iframe,svg,form,button,[onclick],[onerror],[id],[class],[data-go]').count()==0
+            assert rich.locator('a').last.get_attribute('href') is None
+            note=rich.locator('p').filter(has_text='Centered note')
+            assert note.evaluate('(e)=>getComputedStyle(e).textAlign')=='center'
+            assert note.evaluate('(e)=>getComputedStyle(e).position')=='static'
+            assert frame().evaluate('window.descriptionExecuted') is None
+            # Also sanitize saved HTML at display, rather than trusting storage.
+            assert frame().evaluate("()=>assignmentDescriptionHTML('<img src=x onerror=alert(1)><p data-open=evil>Safe</p>').includes('onerror')") is False
+            assert frame().evaluate("()=>assignmentDescriptionHTML('<script>alert(1)</script><p><br></p>')")==''
+            page.screenshot(path=str(ROOT/'build/assignment-description.png'))
+            # Inline links use the normal adjacent-tab opener without navigating the dashboard.
+            original_frame_url=frame().url
+            with ctx.expect_page() as inline_opened:rich.get_by_role('link',name='Rubric',exact=True).click()
+            inline_opened.value.wait_for_url('**/rubric.pdf')
+            assert frame().url==original_frame_url
+            inline_opened.value.close();page.bring_to_front()
+            print('Rich instructions preserve formatting and safe inline links; hostile HTML is removed.',flush=True)
             assert ui.locator('.assignment-back').evaluate('(e)=>getComputedStyle(e).fontWeight==="700" && parseFloat(getComputedStyle(e).fontSize)>=16 && e.offsetHeight>=44')
             assert ui.locator('.assignment-back svg').is_visible()
             page.screenshot(path=str(ROOT/'build/assignment-back.png'))

@@ -80,6 +80,26 @@ async function main() {
   vm.runInContext(fs.readFileSync('extension/core.js','utf8'),context);
   vm.runInContext(fs.readFileSync('extension/crawler.js','utf8'),context);
   const Engine=context.WBCrawler, core=context.WBCore;
+  // Older verified records must be upgraded even when Blackboard's revision
+  // is unchanged, then return to normal incremental reuse on the next refresh.
+  const migration=new Engine(origin,async()=>({}));
+  const rawWork={id:'work',title:'Essay',modified:'2026-12-01',body:'<p><strong>Read carefully.</strong></p>'};
+  migration.model.stats={reused:0,changed:0};
+  migration.model.cache.math={records:{work:{verified:true,revision:core.revision(rawWork),nodes:[],missing:0}}};
+  migration.inventory=async()=>({complete:true,items:[rawWork]});
+  let attachmentCalls=0;
+  migration.listing=async()=>{attachmentCalls++;return {complete:true,items:[]};};
+  const normalize=core.node;
+  core.node=raw=>({id:'math:work',source_id:'work',course_id:'math',name:raw.title,kind:'assignment',description:'Read carefully.',description_html:raw.body,attachments:[]});
+  await migration.course({id:'math'},false);
+  core.node=normalize;
+  assert.equal(migration.model.cache.math.records.work.description_version,1);
+  assert.equal(migration.model.nodes[0].description_html,rawWork.body);
+  await migration.course({id:'math'},false);
+  assert.equal(attachmentCalls,1);assert.equal(migration.model.stats.reused,1);
+  const deadline={course_id:'math',content_id:'work',title:'Essay',description:'Calendar summary',description_html:'<p>Calendar summary</p>'};
+  assert.equal(core.classify([deadline],migration.model.nodes)[0].description_html,rawWork.body);
+  assert.equal(core.classify([deadline],[{...migration.model.nodes[0],description_html:undefined}])[0].description_html,'');
   assert.equal(core.safeURL('javascript:alert(1)',origin),'');
   assert.equal(core.safeURL('/rubric.pdf#page=2',origin),origin+'/rubric.pdf#page=2');
   const wrapper=origin+'/webapps/blackboard/execute/displayIndividualContent?course_id=_course_1&content_id=_work_1';

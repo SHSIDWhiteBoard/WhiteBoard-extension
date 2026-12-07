@@ -375,6 +375,7 @@ function onClick(event) {
   }
   const openBtn = source.closest("[data-open]");
   if (openBtn) {
+    event.preventDefault();
     openUrl(openBtn.dataset.open, openBtn.dataset.title || "", openBtn.dataset.id || "");
     return;
   }
@@ -1683,15 +1684,68 @@ function assignmentTable(items, key = 'submitted', label = 'Completed assignment
   return `${pager(key, sorted.length, page, size)}<div class="assignment-table-wrap"><table class="assignment-table" aria-label="${escapeAttr(label)}"><thead><tr>${selectMode ? '<th class="assignment-select" scope="col">Select</th>' : ''}${header('name', 'Name')}${header('course', 'Course')}${header('date', 'Due date')}<th scope="col">Actions</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
+// Rebuild untrusted school HTML using a small formatting allowlist. Never copy
+// IDs, classes, event handlers or data attributes into the app's delegated UI.
+function assignmentDescriptionHTML(value) {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  const template = document.createElement('template');
+  template.innerHTML = value;
+  const output = document.createElement('div');
+  const allowed = new Set('p div span br hr h1 h2 h3 h4 h5 h6 strong b em i u s strike del ins sub sup ul ol li dl dt dd blockquote pre code table caption thead tbody tfoot tr th td a img figure figcaption'.split(' '));
+  const blocked = new Set('script style template noscript iframe object embed svg math form input button textarea select option link meta base audio video source'.split(' '));
+  const safeURL = value => {
+    if (!value || /[\x00-\x1f\\]/.test(value)) return '';
+    try {
+      const url = new URL(value.replace(/^@x@embeddedfile.requesturlstub@x@/i, '/'), state.base_url);
+      return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
+    } catch { return ''; }
+  };
+  const copy = (source, target) => {
+    for (const child of source.childNodes) {
+      if (child.nodeType === 3) { target.append(document.createTextNode(child.textContent)); continue; }
+      if (child.nodeType !== 1) continue;
+      const tag = child.localName;
+      if (blocked.has(tag) || child.namespaceURI !== 'http://www.w3.org/1999/xhtml') continue;
+      if (!allowed.has(tag)) { copy(child, target); continue; }
+      const clean = document.createElement(tag);
+      if (child.hasAttribute('title')) clean.title = child.getAttribute('title');
+      if (['ltr', 'rtl', 'auto'].includes(child.getAttribute('dir'))) clean.dir = child.getAttribute('dir');
+      for (const property of ['color', 'background-color', 'text-align', 'font-weight', 'font-style', 'text-decoration-line']) {
+        const value = child.style.getPropertyValue(property);
+        if (value && !/url\(|var\(/i.test(value)) clean.style.setProperty(property, value);
+      }
+      for (const attr of (tag === 'td' || tag === 'th' ? ['colspan', 'rowspan'] : tag === 'ol' ? ['start'] : [])) {
+        const value = child.getAttribute(attr);
+        if (/^\d{1,3}$/.test(value || '')) clean.setAttribute(attr, value);
+      }
+      if (tag === 'a') {
+        const url = safeURL(child.getAttribute('href'));
+        if (url) { clean.href = url; clean.dataset.open = url; clean.dataset.title = child.textContent.trim(); }
+      }
+      if (tag === 'img') {
+        const url = safeURL(child.getAttribute('src'));
+        if (!url) continue;
+        clean.src = url; clean.alt = child.getAttribute('alt') || '';
+        clean.loading = 'lazy'; clean.referrerPolicy = 'no-referrer';
+      }
+      copy(child, clean); target.append(clean);
+    }
+  };
+  copy(template.content, output);
+  return output.textContent.trim() || output.querySelector('img') ? output.innerHTML : '';
+}
+
 function assignmentView(id) {
   const item = state.assignments.find((row) => row.id === id);
   if (!item) return `<h2>Assignment</h2><p class="muted">Not in the saved dashboard.</p>`;
   const back = detailReturn || "/assignments";
   const backLabel = back === "/calendar" ? "Back to calendar" : "Back";
+  const descriptionHTML = assignmentDescriptionHTML(item.description_html);
   return `<button class="outline-btn with-icon assignment-back" type="button" data-go="${back}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg><span>${backLabel}</span></button>
     <h2>${escapeHtml(item.title)}</h2>
     ${assignCard(item, true)}
-    <section class="card"><h3>Instructions</h3>${item.description
+    <section class="card"><h3>Instructions</h3>${descriptionHTML
+      ? `<div class="assignment-description">${descriptionHTML}</div>` : item.description
       ? `<div style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(item.description)}</div>`
       : `<p class="muted">${!item.details_available && (loading || state.job?.busy)
         ? 'Assignment details are still loading. You can open the assignment in Blackboard now.'

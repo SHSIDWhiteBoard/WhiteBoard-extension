@@ -1,4 +1,4 @@
-/* Browser-native normalization. Keep raw school HTML out of the privileged UI. */
+/* Browser-native normalization. Description HTML must be sanitized at display. */
 globalThis.WBCore = (()=>{
   const colors=['#2563eb','#7c3aed','#059669','#c2410c','#be185d','#0e7490'];
   const pick=(obj,...keys)=>keys.map(k=>obj?.[k]).find(v=>v!==undefined&&v!==null&&v!=='');
@@ -20,8 +20,9 @@ globalThis.WBCore = (()=>{
   const handler=raw=>String(typeof raw?.contentHandler==='object'?raw.contentHandler.id||'':raw?.contentHandler||'');
   const isWork=(url,type='')=>/assignment|assessment|asmt|forumlink|test-link/i.test(type)||/\/webapps\/(assignment|assessment)|\/assessment\/|\/discussionboard\//i.test(url||'');
   const revision=raw=>raw.modified?[raw.modified,raw.parentId||'',raw.created||'',!!raw.hasChildren]:null;
+  const rawHTML=value=>String(typeof value==='object'?pick(value,'rawText','displayText','text')||'':value||'');
   function textHTML(value){
-    const raw=typeof value==='object'?pick(value,'rawText','displayText','text')||'':value||'';
+    const raw=rawHTML(value);
     const doc=new DOMParser().parseFromString(String(raw),'text/html');
     doc.querySelectorAll('script,style,template,noscript').forEach(n=>n.remove());
     doc.querySelectorAll('br,p,div,li').forEach(n=>n.append('\n'));
@@ -70,7 +71,7 @@ globalThis.WBCore = (()=>{
     return {id:String(pick(raw,'id','itemId','uuid','itemSourceId')||cid+':'+title+':'+ts),course_id:cid,content_id:iid,title,ts,
       kind:work?'assignment':'other',classification_pending:!work&&!!cid&&!event,
       handler:type,url:work?(iid||explicit?launch(origin,cid,iid,type,explicit):origin+'/webapps/bb-mygrades-BBLEARN/myGrades?course_id='+encodeURIComponent(cid)):safeURL(explicit,origin),
-      status:/submitted|completed|graded/i.test(String(raw.status||''))?'submitted':'todo',description:textHTML(raw.description||raw.body),attachments:resources(raw.description||raw.body,origin)};
+      status:/submitted|completed|graded/i.test(String(raw.status||''))?'submitted':'todo',description:textHTML(raw.description||raw.body),description_html:rawHTML(raw.description||raw.body),attachments:resources(raw.description||raw.body,origin)};
   });}
   function node(raw,cid,origin){
     const iid=String(raw.id||raw.contentId||''),type=handler(raw),h=typeof raw.contentHandler==='object'?raw.contentHandler:{};
@@ -81,7 +82,7 @@ globalThis.WBCore = (()=>{
     if(kind==='file'&&!safeURL(explicit,origin))url=origin+'/webapps/blackboard/execute/content/file?'+new URLSearchParams({cmd:'view',course_id:cid,content_id:iid});
     const size=Number(pick(raw,'size','sizeBytes','fileSize')??pick(h,'size','sizeBytes','fileSize'));
     return {id:cid+':'+iid,source_id:iid,course_id:cid,parent_id:raw.parentId?cid+':'+raw.parentId:'',name,kind,handler:type,extension:ext.toLowerCase(),url,
-      size:Number.isFinite(size)&&size>=0?size:null,date_ts:stamp(raw.created||raw.modified),description:textHTML(raw.body),attachments:resources(raw.body,origin),due:stamp(raw.dueDate||raw.availability?.adaptiveRelease?.endDate)};
+      size:Number.isFinite(size)&&size>=0?size:null,date_ts:stamp(raw.created||raw.modified),description:textHTML(raw.body),description_html:rawHTML(raw.body),attachments:resources(raw.body,origin),due:stamp(raw.dueDate||raw.availability?.adaptiveRelease?.endDate)};
   }
   function attachment(raw,parent,origin){
     const aid=String(raw.id||''),name=String(raw.fileName||raw.name||'Attachment');
@@ -155,7 +156,7 @@ globalThis.WBCore = (()=>{
   function classify(deadlines,nodes,cache={}){return deadlines.map(raw=>{
     const matches=nodes.filter(n=>n.course_id===raw.course_id&&(raw.content_id?n.source_id===raw.content_id:n.name.toLowerCase()===raw.title.toLowerCase()));
     const work=matches.find(n=>n.kind==='assignment');
-    if(work)return {...raw,kind:'assignment',classification_pending:false,content_id:work.source_id,handler:work.handler,url:work.url,description:work.description||raw.description,attachments:work.attachments||raw.attachments};
+    if(work)return {...raw,kind:'assignment',classification_pending:false,content_id:work.source_id,handler:work.handler,url:work.url,description:work.description||raw.description,description_html:work.description_html||(!work.description?raw.description_html:''),attachments:work.attachments||raw.attachments};
     if(raw.classification_pending&&(matches.length||cache[raw.course_id]?.inventory_complete))return {...raw,classification_pending:false};
     return raw;
   });}
