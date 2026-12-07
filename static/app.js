@@ -1386,7 +1386,22 @@ function homeView() {
   return `<h2>Home</h2><p class="muted">This week at a glance.</p>${banners}
     ${legend()}<section aria-labelledby="home-assignments"><h3 id="home-assignments">Assignments this week</h3>${due}</section>
     <section aria-labelledby="home-events"><h3 id="home-events">Events this week</h3>${eventList}</section>${checkingList}
+    ${homeNotifications()}
     <h3>Grades</h3><p class="muted">Posted dates may be unavailable; this is not necessarily chronological.</p>${grades}`;
+}
+
+function homeNotifications() {
+  // Notifications always respect course filters, independently of the option
+  // that lets filtered assignments remain visible elsewhere in the dashboard.
+  const allowed = new Set((state.courses || []).filter(course => !courseFilteredOut(course)).map(course => course.id));
+  const changes = (state.content_notifications || []).filter(item => allowed.has(item.course_id));
+  const labels = {added:'Added', updated:'Updated', removed:'Removed'};
+  const rows = changes.map(item => {
+    const label = labels[item.change] || 'Updated';
+    const name = item.url ? `<button class="text-btn notification-link" type="button" data-open="${escapeAttr(item.url)}" data-title="${escapeAttr(item.title)}">${escapeHtml(item.title)}</button>` : `<strong>${escapeHtml(item.title)}</strong>`;
+    return `<li class="notification-row"><span class="notification-kind notification-${labels[item.change] ? item.change : 'updated'}">${label}</span><div>${name}<div class="muted">${escapeHtml(item.course)}</div></div>${item.url ? openSvg() : ''}</li>`;
+  }).join('');
+  return `<section class="home-notifications" aria-labelledby="home-notifications"><h3 id="home-notifications">Notifications${changes.length ? ` (${changes.length})` : ''}</h3><p class="muted">Content changes since your previous visit.</p>${rows ? `<ul class="notification-list">${rows}</ul>` : '<p class="empty">No content changes in your selected courses.</p>'}</section>`;
 }
 
 function assignmentMode() {

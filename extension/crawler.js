@@ -4,6 +4,7 @@ globalThis.WBCrawler = class {
   constructor(origin,remote){
     this.origin=origin;this.remote=remote;this.model={courses:[],deadlines:[],grades:[],nodes:[],cache:{}};this.settings={};
     this.user='';this.controllers=new Set();this.cancelled=false;this.running=null;this.external=false;this.cache=new Map();this.pauseUntil=0;
+    this.notificationBaseline=null;
     this.job={id:'',busy:false,revision:0,stage:'authentication',message:'Checking Blackboard session…',percent:0,error:'',timings:{}};
   }
   check(){if(this.cancelled)throw Error('Refresh cancelled. Saved course links are kept.');}
@@ -12,7 +13,7 @@ globalThis.WBCrawler = class {
   expire(){
     this.job.auth_required=true;this.cancel();
     this.model={user:this.user,courses:[],nodes:[],deadlines:[],grades:[],cache:{}};
-    this.settings={};this.cache.clear();
+    this.settings={};this.cache.clear();this.notificationBaseline=null;
   }
   async request(path,{json=true,cache=true,method='GET',headers={},metadata=false}={}){
     const url=new URL(path,this.origin);
@@ -57,6 +58,8 @@ globalThis.WBCrawler = class {
     this.cancelled=false;const user=await this.identity();this.user=String(user.id||user.uuid);
     const saved=await this.remote({type:'load',user:this.user});
     if(this.validSaved(saved)){this.model=saved.model;this.settings=saved.settings||{};this.settingsUpdated=saved.settingsUpdated||0;}
+    this.notificationBaseline=this.validSaved(saved)&&(this.model.files_indexed||Object.keys(this.model.cache).length)
+      ?WBCore.contentSnapshot(this.model,this.origin):null;
     this.model.user=this.user;this.model.username=user.userName||user.username||'';
     this.model.user_name=typeof user.name==='object'?[user.name.given,user.name.family].filter(Boolean).join(' '):user.name||user.userName||'Blackboard account';
     this.job.message='Ready';this.job.revision++;
@@ -292,7 +295,7 @@ globalThis.WBCrawler = class {
     this.model.nodes=this.model.nodes.filter(n=>n.course_id!==cid).concat(Object.values(records).flatMap(r=>r.nodes));
     this.model.deadlines=WBCore.classify(this.model.deadlines||[],this.model.nodes,this.model.cache);
   }
-  state(){const result=WBCore.presentation(this.model,this.settings,this.job,this.origin);result.auth_required=!!this.job.auth_required;return result;}
+  state(){const result=WBCore.presentation(this.model,this.settings,this.job,this.origin);result.auth_required=!!this.job.auth_required;result.content_notifications=WBCore.contentChanges(this.notificationBaseline,this.model,this.origin);return result;}
   async action(path,body){
     if(path==='/api/state'){await this.progress();return this.state();}
     if(path==='/api/progress')return this.progress();
@@ -333,7 +336,7 @@ globalThis.WBCrawler = class {
     }
     if(path==='/api/storage/clear'){
       if(this.running||this.external)throw Error('Cancel refresh before clearing cached data.');
-      await this.remote({type:'clear',user:this.user});this.model={user:this.user,courses:[],nodes:[],deadlines:[],grades:[],cache:{}};await this.save();return {ok:true};
+      await this.remote({type:'clear',user:this.user});this.model={user:this.user,courses:[],nodes:[],deadlines:[],grades:[],cache:{}};this.notificationBaseline=null;await this.save();return {ok:true};
     }
     if(path==='/api/download'){
       if(body.folders?.length||body.ids?.length!==1)throw Error('This preview opens one selected file in Blackboard. Folder ZIP downloads are available in the desktop app.');

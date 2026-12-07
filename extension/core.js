@@ -182,6 +182,48 @@ globalThis.WBCore = (()=>{
       return {...failure,path:['Course contents',...parts]};
     }).filter(failure=>{const key=JSON.stringify([failure.item_id,failure.scope,failure.reason,failure.status]);if(seenFailures.has(key))return false;seenFailures.add(key);return true;});
   }
+  // Keep a small, immutable comparison point for this page load. Ignore local
+  // metadata (size probes, completion flags, cache upgrades and missing counts).
+  function contentSnapshot(model,origin){
+    const courses={};
+    for(const course of model.courses||[]){
+      const cache=model.cache?.[course.id],records={};
+      for(const [id,record] of Object.entries(cache?.records||{})){
+        if(!record.verified)continue;
+        const nodes=record.nodes||[],primary=nodes.find(n=>n.id===course.id+':'+id)||nodes[0];
+        if(!primary)continue;
+        const normalized=nodes.map(n=>({name:n.name,kind:n.kind,parent:n.parent_id||'',description:n.description||'',due:n.due||0,
+          url:n.kind==='assignment'?launch(origin,n.course_id,n.source_id,n.handler,n.url):n.url||''}));
+        normalized.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+        records[id]={id:course.id+':'+id,course_id:course.id,title:primary.name,url:primary.kind==='assignment'?launch(origin,primary.course_id,primary.source_id,primary.handler,primary.url):primary.url,
+          signature:JSON.stringify([record.revision||null,normalized]),
+          html:typeof primary.description_html==='string'?primary.description_html:null};
+      }
+      courses[course.id]={complete:cache?.complete===true,known:Object.keys(cache?.records||{}),records};
+    }
+    return courses;
+  }
+  function contentChanges(baseline,model,origin){
+    if(!baseline)return [];
+    const current=contentSnapshot(model,origin),changes=[];
+    for(const course of model.courses||[]){
+      const before=baseline[course.id],after=current[course.id];
+      const known=new Set(before?.known||[]);
+      const add=(item,change)=>changes.push({id:item.id,course_id:course.id,title:item.title,change,course:course.name,url:change==='removed'?'':safeURL(item.url,origin)});
+      for(const [id,item] of Object.entries(after.records)){
+        const old=before?.records[id];
+        if(old){
+          if(old.signature!==item.signature||(old.html!==null&&item.html!==null&&old.html!==item.html))add(item,'updated');
+        }else if(!known.has(id)&&(!before||before.complete))add(item,'added');
+      }
+      // The crawler retains missing records until two complete inventories
+      // agree. A failed scope or excluded course must never imply deletion.
+      if(after.complete)for(const [id,item] of Object.entries(before?.records||{})){
+        if(!Object.hasOwn(model.cache[course.id].records,id))add(item,'removed');
+      }
+    }
+    return changes.sort((a,b)=>a.course.localeCompare(b.course)||a.title.localeCompare(b.title)||a.id.localeCompare(b.id));
+  }
   function presentation(model,settings,job,origin){
     const now=Date.now()/1000,courses=(model.courses||[]).map(c=>({...c,ink:settings.course_colors?.[c.id]||c.ink,fill:(settings.course_colors?.[c.id]||c.ink)+'15',custom:!!settings.course_colors?.[c.id]}));
     const byId=new Map(courses.map(c=>[c.id,c])),marked=new Set(settings.marked||[]),ignored=new Set(settings.ignored||[]);
@@ -212,6 +254,6 @@ globalThis.WBCore = (()=>{
       content_health:{complete:!!model.files_indexed&&!failed.length,stats:{...model.stats,incomplete_courses:failed.length,unknown_sizes:nodes.filter(n=>n.kind==='file'&&n.size==null).length},courses:failed},content_notice:job.busy?'Saved links remain available while Blackboard is checked for changes.':failed.length?'Some course sections could not be verified. Saved files were retained.':'',
       errors:model.errors||{},deadline_colors:palette,google:{signed_in:false,sync_enabled:false,status:''},build:{version:WB_CONFIG.version,revision:'extension-preview',platform:'Chrome extension'},job};
   }
-  return {pick,rows,safeURL,stamp,date,yearAgo,modified,handler,isWork,revision,textHTML,resources,courseList,launch,calendar,node,attachment,grades,htmlGrades,gradePageComplete,gradePoints,courseScores,classify,contentFailures,presentation};
+  return {pick,rows,safeURL,stamp,date,yearAgo,modified,handler,isWork,revision,textHTML,resources,courseList,launch,calendar,node,attachment,grades,htmlGrades,gradePageComplete,gradePoints,courseScores,classify,contentFailures,contentSnapshot,contentChanges,presentation};
 })();
 if(typeof module!=='undefined')module.exports=WBCore;

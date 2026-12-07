@@ -62,7 +62,7 @@ def main():
                 route.fulfill(status=206,headers={'Content-Type':'application/pdf','Content-Range':'bytes 0-0/2048','Content-Length':'1'},body='x');return
             elif path.endswith('/attachments'):
                 if state.get('folder_errors') and '/_p_1/' in path:status=403;data={}
-                else:data={'results':[] if '/_a_1/' in path else [{'id':'_att_1','fileName':state['name']}]}
+                else:data={'results':[] if '/_a_1/' in path or '/_n_1/' in path else [{'id':'_att_1','fileName':state['name']}]}
             elif path.endswith('/contents'):
                 if '/_30_1/' in path:data={'results':[{'id':'old-folder','title':'Old folder','modified':'2020-01-01T00:00:00Z','hasChildren':True,'contentHandler':{'id':'resource/x-bb-folder'}}]}
                 elif state['deny']:status=403;data={}
@@ -70,6 +70,7 @@ def main():
                     values=[{'id':'_f_1','title':'Exercises','modified':'2026-12-01T00:00:00Z','hasChildren':True,'contentHandler':{'id':'resource/x-bb-folder'}},
                             {'id':'_a_1','title':'Essay','modified':'2026-12-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-assignment'},'url':ORIGIN+'/webapps/blackboard/execute/displayIndividualContent?course_id='+path.split('/courses/')[1].split('/')[0]+'&content_id=_a_1','body':{'rawText':description_html}}]
                     if not state['missing']:values.append({'id':'_p_1','parentId':'_f_1','title':state['name'],'modified':state['revision'],'created':'2026-11-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-file'}})
+                    if state.get('new_content'):values.append({'id':'_n_1','title':'New reading','modified':'2026-12-03T00:00:00Z','contentHandler':{'id':'resource/x-bb-document'},'url':ORIGIN+'/reading'})
                     data={'results':values}
             elif path.endswith('/children'):
                 if state.get('folder_errors') and '/_30_1/' not in path:
@@ -102,6 +103,8 @@ def main():
                     page.wait_for_timeout(100)
                 raise AssertionError(frame().evaluate('({loading,jobError,state})'))
             finished()
+            assert frame().evaluate('state.content_notifications.length')==0
+            assert ui.locator('#home-notifications').inner_text()=='Notifications'
             assert frame().evaluate('state.courses.length')==2
             assert frame().evaluate('state.assignments.length')==3
             assert frame().evaluate('state.assignments.find(a=>a.id==="old-work").auto_completed')
@@ -373,16 +376,41 @@ def main():
             frame().evaluate("api('/api/settings',{list_page_size:20})")
             frame().evaluate('refreshNow()');finished()
             print('Cross-tab refresh ownership, Retry-After pause and cancel/resume passed.',flush=True)
+            assert frame().evaluate('state.content_notifications.length')==0,'First visit stays silent through refreshes'
+            page.reload();ui.locator('#shell').wait_for();finished()
+            assert frame().evaluate('state.content_notifications.length')==0
+            state['new_content']=True
             state['name']='Changed.pdf';state['revision']='2026-12-02T00:00:00Z'
             ui.locator('#refresh').click();finished()
             assert frame().evaluate('state.content_nodes.some(n=>n.name==="Changed.pdf")')
+            assert sorted(frame().evaluate('state.content_notifications.map(n=>n.change)'))==['added','added','updated','updated']
+            ui.locator('nav [data-go="/home"]').click();ui.locator('#home-notifications').wait_for()
+            assert ui.locator('.notification-row').count()==4
+            assert ui.locator('#home-assignments').bounding_box()['y']<ui.locator('#home-notifications').bounding_box()['y']
+            assert frame().evaluate("()=>document.querySelector('.home-notifications').nextElementSibling.textContent")== 'Grades'
+            frame().evaluate("async()=>{await api('/api/settings',{add_custom_filter:{name:'Math notifications',course_ids:['_10_1']},hide_filtered_assignments:false});await loadState();render()}")
+            assert ui.locator('.notification-row').count()==2
+            assert ui.locator('.notification-row .muted').all_text_contents()==['Math','Math']
+            ui.locator('#refresh').click();finished()
+            assert ui.locator('.notification-row').count()==2,'Refresh must retain current-visit changes'
+            ui.locator('.home-notifications').screenshot(path=str(ROOT/'build/home-notifications.png'))
+            frame().evaluate("async()=>{await api('/api/settings',{delete_custom_filter:state.active_custom_filter});await loadState();render()}")
+            assert ui.locator('.notification-row').count()==4
+            with ctx.expect_page() as changed_page:ui.locator('.notification-link').filter(has_text='New reading').first.click()
+            changed_page.value.wait_for_url('**/reading');changed_page.value.close();page.bring_to_front()
             state['missing']=True;state['deny']=True
             ui.locator('#refresh').click();finished()
             assert frame().evaluate('state.content_nodes.some(n=>n.name==="Changed.pdf")')
             assert frame().evaluate('state.content_health.courses.length')==2
+            assert frame().evaluate('state.content_notifications.every(n=>n.change!=="removed")')
             state['deny']=False
             ui.locator('#refresh').click();finished();assert frame().evaluate('state.content_nodes.some(n=>n.name==="Changed.pdf")')
             ui.locator('#refresh').click();finished();assert not frame().evaluate('state.content_nodes.some(n=>n.name==="Changed.pdf")')
+            assert frame().evaluate('state.content_notifications.filter(n=>n.change==="removed").length')==2
+            assert ui.locator('.notification-row').filter(has_text='Removed').locator('[data-open]').count()==0
+            page.reload();ui.locator('#shell').wait_for();finished()
+            assert frame().evaluate('state.content_notifications.length')==0,'Reload compares against the latest saved snapshot'
+            print('Home notifications: first-load silence, additions, edits, confirmed removals, strict filters, links and reload baseline passed.',flush=True)
             print('Changed content, failed-scope retention and two-check removal passed.',flush=True)
             ui.locator('nav [data-go="/assignments"]').click()
             ui.locator('[data-folder="submitted"]').wait_for()

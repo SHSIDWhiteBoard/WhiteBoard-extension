@@ -37,6 +37,16 @@ Chrome on macOS has not yet been tested; Safari extensions need a separate port.
   Existing links remain browsable while refreshed courses and sizes arrive.
 - One active crawl per account across tabs, with per-course saved checkpoints.
 
+Home shows **Notifications** between the upcoming work and grades. The feed lists
+added, updated and removed course content compared with the saved data from your
+previous visit. Open an added or updated item to view it in Blackboard. The feed
+always follows your active course and activity filters, even when **Hide filtered
+assignments** is off. Your first load (including after clearing cached data)
+establishes the starting snapshot without notifications. Refreshing keeps the
+same comparison point for the current page; reopening WhiteBoard starts a new
+comparison from the latest saved content. Failed requests are not removals, and
+missing items appear as removed only after two complete checks confirm it.
+
 The **Original Blackboard** button at the top restores the original page. This
 choice lasts for that tab during the browser session. Click **Open WhiteBoard**
 to return. The Settings sign-out control returns to Original Blackboard; use

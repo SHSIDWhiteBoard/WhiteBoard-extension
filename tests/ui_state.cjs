@@ -114,6 +114,34 @@ assert(!home.includes('home-checking'));
 console.log('UI regression: dashboard separates coursework, events, and unresolved entries with filters intact.');
 
 vm.runInContext(`
+state.courses=[{id:'math',name:'Math'},{id:'english',name:'English'}];
+state.custom_filters=[{id:'selected',course_ids:['math']}];state.active_custom_filter='selected';
+state.hide_filtered_assignments=false;
+state.content_notifications=[
+ {id:'a',course_id:'math',course:'Math <1>',title:'Updated <script>',change:'updated',url:'https://school.example/a?x=1&y=2'},
+ {id:'b',course_id:'math',course:'Math',title:'Removed worksheet',change:'removed',url:''},
+ {id:'c',course_id:'english',course:'English',title:'Hidden new reading',change:'added',url:'https://school.example/c'}
+];
+`,c);
+home=vm.runInContext('homeView()',c);
+assert(home.indexOf('id="home-assignments"')<home.indexOf('id="home-notifications"'));
+assert(home.indexOf('id="home-notifications"')<home.indexOf('<h3>Grades</h3>'));
+let notifications=vm.runInContext('homeNotifications()',c);
+assert(notifications.includes('Notifications (2)')&&!notifications.includes('Hidden new reading'));
+assert(notifications.includes('Updated &lt;script&gt;')&&!notifications.includes('<script>'));
+assert(notifications.includes('Math &lt;1&gt;'));
+assert.equal((notifications.match(/data-open=/g)||[]).length,1);
+vm.runInContext("state.custom_filters[0].course_ids=[]",c);
+assert(!vm.runInContext('homeNotifications()',c).includes('notification-row'));
+vm.runInContext("state.active_custom_filter=''",c);
+assert(vm.runInContext('homeNotifications()',c).includes('Notifications (3)'));
+vm.runInContext("state.inactivity='1m';state.courses[1].activity=1",c);
+assert(!vm.runInContext('homeNotifications()',c).includes('Hidden new reading'));
+vm.runInContext("state.content_notifications=[];state.inactivity='all'",c);
+assert(vm.runInContext('homeNotifications()',c).includes('No content changes'));
+console.log('Notifications UI: Home placement, strict course/activity filtering, empty filters, safe links and escaped names passed.');
+
+vm.runInContext(`
 state.home_due=[
  {id:'past',title:'Past meeting',kind:'other',ts:1},
  {id:'future',title:'Future meeting',kind:'other',ts:Date.now()/1000+100},
