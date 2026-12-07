@@ -42,9 +42,19 @@ globalThis.WBCore = (()=>{
     return {id,name:String(pick(c,'name','displayName','courseName')||'Untitled course'),term:typeof c.term==='object'?c.term.name||'':c.term||'',instructor:typeof c.instructor==='string'?c.instructor:'',activity:modified(c),ink:colors[i%colors.length],fill:colors[i%colors.length]+'15'};
   }).filter(c=>c.id);}
   function launch(origin,cid,iid,type='',explicit=''){
-    const safe=safeURL(explicit,origin);if(safe&&!/\/learn\/api\//.test(safe))return safe;
+    const safe=safeURL(explicit,origin),link=safe?new URL(safe):null;
+    const wrapper=link&&link.origin===origin&&['/webapps/blackboard/execute/displayIndividualContent','/webapps/blackboard/content/listContent.jsp'].includes(link.pathname);
+    // Blackboard's alternate link can describe the content rather than launch it.
+    // Rewrite only a known assignment's matching wrapper; preserve direct tests,
+    // external tools and existing assignment attempt/group URLs exactly.
+    if(wrapper&&/assignment/i.test(type)){
+      const course=cid||link.searchParams.get('course_id'),content=iid||link.searchParams.get('content_id');
+      if(course&&content&&(!link.searchParams.get('course_id')||link.searchParams.get('course_id')===course)&&(!link.searchParams.get('content_id')||link.searchParams.get('content_id')===content))
+        return origin+'/webapps/assignment/uploadAssignment?'+new URLSearchParams({content_id:content,course_id:course,group_id:link.searchParams.get('group_id')||'',mode:'view'});
+    }
+    if(safe&&!/\/learn\/api\//.test(safe))return safe;
     const query=new URLSearchParams({course_id:cid,content_id:iid});
-    if(/assignment/i.test(type))return origin+'/webapps/assignment/uploadAssignment?'+query;
+    if(/assignment/i.test(type))return origin+'/webapps/assignment/uploadAssignment?'+query+'&group_id=&mode=view';
     if(/asmt|assessment|test-link/i.test(type))return origin+'/webapps/assessment/take/launchAssessment.jsp?'+query;
     return origin+'/webapps/blackboard/content/listContent.jsp?'+query+'&mode=reset';
   }
@@ -181,7 +191,7 @@ globalThis.WBCore = (()=>{
       const confirmed=row.kind==='assignment'&&grade&&!/^(not graded|in progress|[-—]+|n\/a|未提交|未评分|)$/i.test(grade.label);
       const auto_completed=row.kind==='assignment'&&row.ts>0&&row.ts<yearAgo();
       const base=confirmed?'submitted':row.status||'todo',manual=marked.has(row.id)||auto_completed,status=manual?'submitted':base;
-      return {...row,course:c.name||'',fill:c.fill||'#f1f5f9',ink:c.ink||'#2563eb',border:palette[days<0?'overdue':days<1?'today':days<3?'soon':days<7?'week':'later'],
+      return {...row,url:row.kind==='assignment'?launch(origin,row.course_id,row.content_id,row.handler,row.url):row.url,course:c.name||'',fill:c.fill||'#f1f5f9',ink:c.ink||'#2563eb',border:palette[days<0?'overdue':days<1?'today':days<3?'soon':days<7?'week':'later'],
         when:date(row.ts),when_date:d?d.toLocaleDateString():'No date',day:d?`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`:'',
         day_label:d?d.toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'}):'',iso:d?d.toISOString():'',time:d?d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'}):'',all_day:d?d.getHours()===0&&d.getMinutes()===0:false,
         assignment_id:row.kind==='assignment'?row.id:'',status,base_status:base,manual,auto_completed,ignored:ignored.has(row.id),finished:status==='submitted',countdown:'',submitted_ts:0,details_available:!!row.description||!!row.attachments?.length};
@@ -192,7 +202,7 @@ globalThis.WBCore = (()=>{
       return {...g,course:c.name||'',fill:c.fill,ink:c.ink,url:a?.url||g.url,open_label:a?'Open in Blackboard':'Open course grades',deadline_ts:a?.ts||0,deadline:a?.ts?'Due '+date(a.ts):'Deadline unavailable',due:g.posted?'Posted '+date(g.posted):'Posted date unavailable'};
     });
     const graded=grades.filter(g=>!/^not graded|submitted|needs grading|in progress|^—$|^-$|^$/i.test(g.label)),pending=grades.filter(g=>!graded.includes(g));
-    const nodes=(model.nodes||[]).map(n=>({...n,type_label:n.kind==='assignment'?'Assignment link':n.kind==='link'?'Page link':'',size_label:n.kind!=='file'||n.size==null?'—':n.size<1024?n.size+' B':n.size<1024**2?(n.size/1024).toFixed(1)+' KB':(n.size/1024**2).toFixed(1)+' MB',size_title:n.size==null?'Size unavailable from Blackboard':n.size.toLocaleString()+' bytes',date:n.date_ts?new Date(n.date_ts*1000).toLocaleDateString():'—'}));
+    const nodes=(model.nodes||[]).map(n=>({...n,url:n.kind==='assignment'?launch(origin,n.course_id,n.source_id,n.handler,n.url):n.url,type_label:n.kind==='assignment'?'Assignment link':n.kind==='link'?'Page link':'',size_label:n.kind!=='file'||n.size==null?'—':n.size<1024?n.size+' B':n.size<1024**2?(n.size/1024).toFixed(1)+' KB':(n.size/1024**2).toFixed(1)+' MB',size_title:n.size==null?'Size unavailable from Blackboard':n.size.toLocaleString()+' bytes',date:n.date_ts?new Date(n.date_ts*1000).toLocaleDateString():'—'}));
     const coursePages=Object.fromEntries(courses.map(c=>[c.id,{percent:null,fraction:'',upcoming:calendar.filter(d=>d.course_id===c.id&&!d.finished&&!d.ignored&&d.ts>now&&d.ts<now+21*86400),grades:grades.filter(g=>g.course_id===c.id).map(g=>({...g,due:g.deadline}))}]));
     const failed=Object.entries(model.cache||{}).filter(([,v])=>v.complete===false).map(([id,v])=>({id,name:byId.get(id)?.name||id,reasons:v.reasons||['Course could not be verified.'],failures:v.failures||[]}));
     return {extension:true,user_name:model.user_name||'',username:model.username||'',base_url:origin,has_snapshot:!!model.user,auth_required:false,fetched_at:model.fetched_at?date(model.fetched_at):'Not yet refreshed',

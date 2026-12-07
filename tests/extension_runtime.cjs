@@ -82,6 +82,26 @@ async function main() {
   const Engine=context.WBCrawler, core=context.WBCore;
   assert.equal(core.safeURL('javascript:alert(1)',origin),'');
   assert.equal(core.safeURL('/rubric.pdf#page=2',origin),origin+'/rubric.pdf#page=2');
+  const wrapper=origin+'/webapps/blackboard/execute/displayIndividualContent?course_id=_course_1&content_id=_work_1';
+  const direct=origin+'/webapps/assignment/uploadAssignment?content_id=_work_1&course_id=_course_1&group_id=&mode=view';
+  assert.equal(core.launch(origin,'_course_1','_work_1','resource/x-bb-assignment',wrapper),direct);
+  assert.equal(core.launch(origin,'','','resource/x-bb-assignment',wrapper),direct);
+  assert.equal(new URL(core.launch(origin,'_course_1','_work_1','resource/x-bb-assignment',wrapper+'&group_id=_group_1')).searchParams.get('group_id'),'_group_1');
+  for(const [type,link] of [
+    ['resource/x-bb-asmt-test-link',wrapper],['resource/x-bb-document',wrapper],['',wrapper],
+    ['resource/x-bb-assignment',direct+'&attempt_id=_attempt_1#attempt'],
+    ['resource/x-bb-assignment','https://external.example/assignment'],
+    ['resource/x-bb-assignment',wrapper.replace('_work_1','_different_1')],
+  ])assert.equal(core.launch(origin,'_course_1','_work_1',type,link),link);
+  const cachedWork={id:'_course_1:_work_1',source_id:'_work_1',course_id:'_course_1',name:'Essay',kind:'assignment',handler:'resource/x-bb-assignment',url:wrapper};
+  const cachedView=core.presentation({courses:[{id:'_course_1',name:'Course',ink:'#123456'}],nodes:[cachedWork],
+    deadlines:[{id:'deadline',course_id:'_course_1',content_id:'_work_1',title:'Essay',kind:'assignment',url:wrapper}],
+    grades:[{id:'grade',course_id:'_course_1',title:'Essay',label:'8 / 10',assignment_id:'_work_1'}]}, {}, {}, origin);
+  assert.equal(cachedView.assignments[0].url,direct);
+  assert.equal(cachedView.calendar[0].url,direct);
+  assert.equal(cachedView.graded[0].url,direct);
+  assert.equal(cachedView.content_nodes[0].url,direct);
+  assert.equal(cachedWork.url,wrapper,'Do not mutate stored crawl records');
   assert.equal(core.revision({title:'no revision'}),null);
   const scoreCourses=[{id:'math',name:'Math',ink:'#123456',fill:'#12345615'},{id:'empty',name:'No numeric grades'}];
   const scoreGrades=[

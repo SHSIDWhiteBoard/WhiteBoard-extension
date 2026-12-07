@@ -34,7 +34,7 @@ def main():
             elif 'memberships' in path or path.endswith('/courses'):
                 data={'results':[{'id':cid,'lastAccessDate':'2026-12-06T00:00:00Z','course':{'id':cid,'name':name,'modifiedDate':'2020-01-01T00:00:00Z'}} for cid,name in [('_10_1','Math'),('_20_1','English'),('_30_1','Old course')]]}
             elif 'calendar' in path:
-                data={'results':[{'id':'deadline','courseId':'_10_1','contentId':'_a_1','title':'Essay','startDate':'2027-01-10T10:00:00Z','contentHandler':{'id':'resource/x-bb-assignment'}},
+                data={'results':[{'id':'deadline','courseId':'_10_1','contentId':'_a_1','title':'Essay','startDate':'2027-01-10T10:00:00Z','contentHandler':{'id':'resource/x-bb-assignment'},'url':ORIGIN+'/webapps/blackboard/execute/displayIndividualContent?course_id=_10_1&content_id=_a_1'},
                                  {'itemSourceId':'event','calendarId':'_10_1','title':'Assembly','itemSourceType':'blackboard.data.calendar.CalendarEntry','userCreated':True,'startDate':'2027-01-11T10:00:00Z'},
                                  {'itemSourceId':'old-work','calendarId':'_10_1','title':'Old work','itemSourceType':'blackboard.platform.gradebook2.GradableItem','startDate':'2020-01-10T10:00:00Z'},
                                  {'id':'recent-overdue','courseId':'_10_1','title':'Recent overdue work','type':'assignment','startDate':(datetime.now(timezone.utc)-timedelta(days=2)).isoformat()},
@@ -56,7 +56,7 @@ def main():
                 elif state['deny']:status=403;data={}
                 else:
                     values=[{'id':'_f_1','title':'Exercises','modified':'2026-12-01T00:00:00Z','hasChildren':True,'contentHandler':{'id':'resource/x-bb-folder'}},
-                            {'id':'_a_1','title':'Essay','modified':'2026-12-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-assignment'},'body':'<p>Explain your reasoning.</p><a href="/rubric.pdf">Rubric</a>'}]
+                            {'id':'_a_1','title':'Essay','modified':'2026-12-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-assignment'},'url':ORIGIN+'/webapps/blackboard/execute/displayIndividualContent?course_id='+path.split('/courses/')[1].split('/')[0]+'&content_id=_a_1','body':'<p>Explain your reasoning.</p><a href="/rubric.pdf">Rubric</a>'}]
                     if not state['missing']:values.append({'id':'_p_1','parentId':'_f_1','title':state['name'],'modified':state['revision'],'created':'2026-11-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-file'}})
                     data={'results':values}
             elif path.endswith('/children'):
@@ -98,6 +98,10 @@ def main():
             assert page.locator('#native-submit').evaluate('(e)=>e.inert || e.closest("[inert]")!==null')
             assert frame().evaluate('state.graded.some(g=>g.label==="8 / 10")')
             assert frame().evaluate('state.assignments[0].status==="submitted"')
+            for surface in ['assignments','calendar','graded','content_nodes']:
+                assert frame().evaluate('''surface=>state[surface].filter(r=>(r.title||r.name)==='Essay').every(r=>{
+                    const url=new URL(r.url);return url.pathname==='/webapps/assignment/uploadAssignment'&&url.searchParams.get('content_id')==='_a_1'&&url.searchParams.get('mode')==='view';
+                })''',surface)
             ui.locator('nav [data-go="/assignments"]').click()
             completed=ui.get_by_role('table',name='Completed',exact=True)
             completed.wait_for()
@@ -390,6 +394,7 @@ def main():
                 raise AssertionError('Expected active tab '+str(tab_id))
             with ctx.expect_page() as opened:ui.locator('[data-open]').first.click()
             native=opened.value;native.wait_for_url('**/webapps/assignment/**');native.wait_for_load_state()
+            assert parse_qs(urlsplit(native.url).query,keep_blank_values=True)=={'content_id':['_a_1'],'course_id':['_10_1'],'group_id':[''],'mode':['view']}
             assert native.locator('#native-submit').is_visible();assert native.locator('#whiteboard-extension-root iframe').count()==0
             first_tab=worker.evaluate('()=>chrome.tabs.query({active:true,currentWindow:true}).then(t=>t[0])')
             assert first_tab['windowId']==source_tab['windowId'] and first_tab['index']==source_tab['index']+1
