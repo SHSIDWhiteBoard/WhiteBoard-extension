@@ -75,6 +75,7 @@ globalThis.WBCrawler = class {
   }
   async save(settingsOnly=false){
     this.check();await this.verify();this.check();
+    if(!settingsOnly)this.collectNotifications();
     const result=await this.remote({type:'save',user:this.user,settingsOnly,value:{schema:1,origin:this.origin,user:this.user,model:this.model,settings:this.settings,settingsUpdated:this.settingsUpdated||0,updated:Date.now()}});
     if(result?.settings){this.settings=result.settings;this.settingsUpdated=result.settingsUpdated;}
   }
@@ -295,7 +296,22 @@ globalThis.WBCrawler = class {
     this.model.nodes=this.model.nodes.filter(n=>n.course_id!==cid).concat(Object.values(records).flatMap(r=>r.nodes));
     this.model.deadlines=WBCore.classify(this.model.deadlines||[],this.model.nodes,this.model.cache);
   }
-  state(){const result=WBCore.presentation(this.model,this.settings,this.job,this.origin);result.auth_required=!!this.job.auth_required;result.content_notifications=WBCore.contentChanges(this.notificationBaseline,this.model,this.origin);return result;}
+  collectNotifications(){
+    const feed=this.model.content_notifications||=[];
+    for(const change of WBCore.contentChanges(this.notificationBaseline,this.model,this.origin)){
+      // Keep previously seen notices, including acknowledged ones. A later edit
+      // of the same item is a separate unread notice with its own identity.
+      if(feed.some(n=>n.item_id===change.id&&n.revision_key===change.revision_key))continue;
+      feed.unshift({...change,item_id:change.id,id:crypto.randomUUID()});
+    }
+    return feed;
+  }
+  state(){
+    const result=WBCore.presentation(this.model,this.settings,this.job,this.origin),read=new Set(this.settings.acknowledged_notifications||[]);
+    result.auth_required=!!this.job.auth_required;
+    result.content_notifications=this.collectNotifications().map(({revision_key,...notice})=>({...notice,acknowledged:read.has(notice.id)}));
+    return result;
+  }
   async action(path,body){
     if(path==='/api/state'){await this.progress();return this.state();}
     if(path==='/api/progress')return this.progress();
@@ -306,6 +322,12 @@ globalThis.WBCrawler = class {
     if(path==='/api/course')return {course_pages:this.state().course_pages};
     if(path==='/api/open'){await this.verify();return this.remote({type:'open',url:WBCore.safeURL(body.url,this.origin)});}
     if(path==='/api/settings'){
+      if(Object.hasOwn(body,'acknowledge_notifications')){
+        if(!Array.isArray(body.acknowledge_notifications)||body.acknowledge_notifications.some(id=>typeof id!=='string'))throw Error('Invalid notification selection.');
+        const known=new Set(this.collectNotifications().map(n=>n.id)),read=new Set(this.settings.acknowledged_notifications||[]);
+        for(const id of body.acknowledge_notifications)if(known.has(id))read.add(id);
+        this.settings.acknowledged_notifications=[...read];
+      }
       const allowed=['sidebar_collapsed','motion_effects','favorite_courses','list_page_size','hide_calendar_events','contents_view_mode','ui_font','inactivity','custom_filters','active_custom_filter','hide_filtered_assignments','assignment_history','assignment_history_date'];
       for(const key of allowed)if(Object.hasOwn(body,key))this.settings[key]=body[key];
       for(const [field,key] of [['course_color','course_colors'],['deadline_color','deadline_colors']]){

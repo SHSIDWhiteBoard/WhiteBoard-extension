@@ -282,6 +282,12 @@ function controlOf(event) {
 
 function onClick(event) {
   const source = controlOf(event);
+  const acknowledge = source?.closest('[data-notification-ack]');
+  if (acknowledge || source?.closest('#acknowledge-all')) {
+    const ids = acknowledge ? [acknowledge.dataset.notificationAck] : visibleNotifications().filter(item => !item.acknowledged).map(item => item.id);
+    persistSettings({acknowledge_notifications:ids}).then(render).catch(showError);
+    return;
+  }
   if (source.closest('#contents-back')) { contentsBack(); return; }
   if (source.closest("#sidebar-toggle")) { persistSettings({sidebar_collapsed:!state.sidebar_collapsed}).then(render).catch(showError); return; }
   const favorite=source.closest("[data-favorite]");
@@ -1092,8 +1098,8 @@ function paintChrome() {
   document.getElementById("shell").classList.toggle("sidebar-collapsed", !!state.sidebar_collapsed);
   const nav = NAV.map(([path, label, icon]) => {
     const active = topOf(route) === path ? "active" : "";
-    const badge = path === "/assignments" ? todoBadge() : "";
-    const name = path === "/assignments" ? `${label}, ${todoCount()} to do` : label;
+    const badge = path === "/assignments" ? todoBadge() : path === "/home" ? notificationDot() : "";
+    const name = path === "/assignments" ? `${label}, ${todoCount()} to do` : path === '/home' && visibleNotifications().some(item => !item.acknowledged) ? 'Home, unread notifications' : label;
     return `<button class="nav-btn ${active}" data-go="${path}" aria-label="${escapeAttr(name)}" title="${escapeAttr(label)}" ${active ? 'aria-current="page"' : ''}>${navIcon(icon)}<span class="label">${label}</span>${badge}</button>`;
   }).join("");
   const chromeHtml = `
@@ -1390,18 +1396,27 @@ function homeView() {
     <h3>Grades</h3><p class="muted">Posted dates may be unavailable; this is not necessarily chronological.</p>${grades}`;
 }
 
-function homeNotifications() {
+function visibleNotifications() {
   // Notifications always respect course filters, independently of the option
   // that lets filtered assignments remain visible elsewhere in the dashboard.
   const allowed = new Set((state.courses || []).filter(course => !courseFilteredOut(course)).map(course => course.id));
-  const changes = (state.content_notifications || []).filter(item => allowed.has(item.course_id));
+  return (state.content_notifications || []).filter(item => allowed.has(item.course_id));
+}
+
+function notificationDot() {
+  const unread = visibleNotifications().some(item => !item.acknowledged);
+  return `<span class="notification-dot" role="img" aria-label="Unread notifications" ${unread ? '' : 'hidden'}></span>`;
+}
+
+function homeNotifications() {
+  const changes = visibleNotifications();
   const labels = {added:'Added', updated:'Updated', removed:'Removed'};
   const rows = changes.map(item => {
     const label = labels[item.change] || 'Updated';
     const name = item.url ? `<button class="text-btn notification-link" type="button" data-open="${escapeAttr(item.url)}" data-title="${escapeAttr(item.title)}">${escapeHtml(item.title)}</button>` : `<strong>${escapeHtml(item.title)}</strong>`;
-    return `<li class="notification-row"><span class="notification-kind notification-${labels[item.change] ? item.change : 'updated'}">${label}</span><div>${name}<div class="muted">${escapeHtml(item.course)}</div></div>${item.url ? openSvg() : ''}</li>`;
+    return `<li class="notification-row${item.acknowledged ? ' notification-read' : ''}"><span class="notification-kind notification-${labels[item.change] ? item.change : 'updated'}">${label}</span><div>${name}<div class="muted">${escapeHtml(item.course)}</div></div><button class="outline-btn notification-ack" type="button" data-notification-ack="${escapeAttr(item.id)}" aria-label="${item.acknowledged ? 'Acknowledged' : 'Acknowledge'}: ${escapeAttr(item.title)}" ${item.acknowledged ? 'disabled' : ''}>${item.acknowledged ? 'Acknowledged' : 'Acknowledge'}</button></li>`;
   }).join('');
-  return `<section class="home-notifications" aria-labelledby="home-notifications"><h3 id="home-notifications">Notifications${changes.length ? ` (${changes.length})` : ''}</h3><p class="muted">Content changes since your previous visit.</p>${rows ? `<ul class="notification-list">${rows}</ul>` : '<p class="empty">No content changes in your selected courses.</p>'}</section>`;
+  return `<section class="home-notifications" aria-labelledby="home-notifications"><div class="notification-heading"><h3 id="home-notifications">Notifications ${notificationDot()}</h3><button class="outline-btn" type="button" id="acknowledge-all" ${changes.some(item => !item.acknowledged) ? '' : 'disabled'}>Acknowledge all</button></div><p class="muted">Course content changes. Notices stay here after you acknowledge them.</p>${rows ? `<ul class="notification-list">${rows}</ul>` : '<p class="empty">No content changes in your selected courses.</p>'}</section>`;
 }
 
 function assignmentMode() {

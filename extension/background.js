@@ -80,11 +80,15 @@ async function dispatch(message,sender) {
     if (message.value?.user !== message.user || message.value?.origin !== ORIGIN) throw Error('Account mismatch.');
     return serialize(async()=>{
       const key=keyFor(message.user),previous=await record('get',key),next=message.value;
+      // Read state is monotonic: a stale tab or an in-flight crawl must not
+      // undo an explicit acknowledgment made elsewhere in this account.
+      const acknowledged=[...new Set([...(previous?.settings?.acknowledged_notifications||[]),...(next.settings?.acknowledged_notifications||[])])];
       // A preference edit in a second tab must not replace the owner's crawl.
       if(message.settingsOnly&&previous){next.model=previous.model;}
       if(previous&&(previous.settingsUpdated||0)>(next.settingsUpdated||0)){
         next.settings=previous.settings;next.settingsUpdated=previous.settingsUpdated;
       }
+      next.settings||={};next.settings.acknowledged_notifications=acknowledged;
       await record('put',key,next);
       return {settings:next.settings,settingsUpdated:next.settingsUpdated||0};
     });

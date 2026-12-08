@@ -209,7 +209,7 @@ globalThis.WBCore = (()=>{
     for(const course of model.courses||[]){
       const before=baseline[course.id],after=current[course.id];
       const known=new Set(before?.known||[]);
-      const add=(item,change)=>changes.push({id:item.id,course_id:course.id,title:item.title,change,course:course.name,url:change==='removed'?'':safeURL(item.url,origin)});
+      const add=(item,change)=>changes.push({id:item.id,course_id:course.id,title:item.title,change,course:course.name,url:change==='removed'?'':safeURL(item.url,origin),revision_key:JSON.stringify([change,item.signature,item.html])});
       for(const [id,item] of Object.entries(after.records)){
         const old=before?.records[id];
         if(old){

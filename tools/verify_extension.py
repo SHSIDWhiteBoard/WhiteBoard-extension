@@ -104,7 +104,8 @@ def main():
                 raise AssertionError(frame().evaluate('({loading,jobError,state})'))
             finished()
             assert frame().evaluate('state.content_notifications.length')==0
-            assert ui.locator('#home-notifications').inner_text()=='Notifications'
+            assert ui.locator('#home-notifications').inner_text().strip()=='Notifications'
+            assert not ui.locator('nav [data-go="/home"] .notification-dot').is_visible()
             assert frame().evaluate('state.courses.length')==2
             assert frame().evaluate('state.assignments.length')==3
             assert frame().evaluate('state.assignments.find(a=>a.id==="old-work").auto_completed')
@@ -391,13 +392,31 @@ def main():
             frame().evaluate("async()=>{await api('/api/settings',{add_custom_filter:{name:'Math notifications',course_ids:['_10_1']},hide_filtered_assignments:false});await loadState();render()}")
             assert ui.locator('.notification-row').count()==2
             assert ui.locator('.notification-row .muted').all_text_contents()==['Math','Math']
+            assert ui.locator('#home-notifications .notification-dot').is_visible()
+            assert ui.locator('nav [data-go="/home"] .notification-dot').is_visible()
+            assert '(' not in ui.locator('#home-notifications').inner_text()
+            ui.locator('[data-notification-ack]:not([disabled])').first.click()
+            frame().wait_for_function('()=>state.content_notifications.filter(n=>n.acknowledged).length===1')
+            assert ui.locator('.notification-row').count()==2
+            assert ui.locator('.notification-read').count()==1
+            assert ui.locator('#home-notifications .notification-dot').is_visible()
+            ui.locator('#acknowledge-all').click()
+            frame().wait_for_function('()=>visibleNotifications().every(n=>n.acknowledged)')
+            assert ui.locator('.notification-row').count()==2
+            assert not ui.locator('#home-notifications .notification-dot').is_visible()
+            assert not ui.locator('nav [data-go="/home"] .notification-dot').is_visible()
+            assert ui.locator('#acknowledge-all').is_disabled()
             ui.locator('#refresh').click();finished()
             assert ui.locator('.notification-row').count()==2,'Refresh must retain current-visit changes'
+            assert ui.locator('.notification-read').count()==2
             ui.locator('.home-notifications').screenshot(path=str(ROOT/'build/home-notifications.png'))
             frame().evaluate("async()=>{await api('/api/settings',{delete_custom_filter:state.active_custom_filter});await loadState();render()}")
             assert ui.locator('.notification-row').count()==4
+            assert ui.locator('nav [data-go="/home"] .notification-dot').is_visible(),'Filtered-out notices stay unread'
             with ctx.expect_page() as changed_page:ui.locator('.notification-link').filter(has_text='New reading').first.click()
             changed_page.value.wait_for_url('**/reading');changed_page.value.close();page.bring_to_front()
+            assert frame().evaluate('state.content_notifications.filter(n=>n.acknowledged).length')==2,'Opening a notice does not acknowledge it'
+            ui.locator('.home-notifications').screenshot(path=str(ROOT/'build/home-notifications-acknowledged.png'))
             state['missing']=True;state['deny']=True
             ui.locator('#refresh').click();finished()
             assert frame().evaluate('state.content_nodes.some(n=>n.name==="Changed.pdf")')
@@ -409,7 +428,13 @@ def main():
             assert frame().evaluate('state.content_notifications.filter(n=>n.change==="removed").length')==2
             assert ui.locator('.notification-row').filter(has_text='Removed').locator('[data-open]').count()==0
             page.reload();ui.locator('#shell').wait_for();finished()
-            assert frame().evaluate('state.content_notifications.length')==0,'Reload compares against the latest saved snapshot'
+            assert frame().evaluate('state.content_notifications.length')==6,'Reload retains both read and unread notices'
+            assert frame().evaluate('state.content_notifications.filter(n=>n.acknowledged).length')==2
+            ui.locator('nav [data-go="/home"]').click();ui.locator('#acknowledge-all').click()
+            frame().wait_for_function('()=>state.content_notifications.every(n=>n.acknowledged)')
+            assert ui.locator('.notification-row').count()==6
+            assert not ui.locator('nav [data-go="/home"] .notification-dot').is_visible()
+            print('Notification dots, individual acknowledgment, filtered acknowledge-all, explicit read state and persistence passed.',flush=True)
             print('Home notifications: first-load silence, additions, edits, confirmed removals, strict filters, links and reload baseline passed.',flush=True)
             print('Changed content, failed-scope retention and two-check removal passed.',flush=True)
             ui.locator('nav [data-go="/assignments"]').click()

@@ -75,6 +75,12 @@ async function main() {
   assert.deepEqual(focused,[1,1],'Return target survives a service-worker restart');
   assert.equal((await worker.dispatch({type:'lease',user:'a'},school)).acquired,true);
   await worker.dispatch({type:'release',user:'a'},school);
+  vm.runInContext(`
+    let notificationSaved={user:'a',origin:WB_CONFIG.origin,settingsUpdated:20,settings:{acknowledged_notifications:['first']},model:{}};
+    record=async(action,key,value)=>{if(action==='get')return notificationSaved;notificationSaved=value;return null;};
+  `,worker);
+  const mergedRead=await worker.dispatch({type:'save',user:'a',settingsOnly:true,value:{user:'a',origin,settingsUpdated:10,settings:{acknowledged_notifications:['second']},model:{}}},school);
+  assert.deepEqual(Array.from(mergedRead.settings.acknowledged_notifications),['first','second'],'Stale preference saves cannot undo acknowledgments');
 
   const context=vm.createContext({URL,URLSearchParams,performance,crypto:webcrypto,structuredClone,AbortController,setTimeout,clearTimeout,WB_CONFIG:{version:'test'}});
   vm.runInContext(fs.readFileSync('extension/core.js','utf8'),context);
@@ -122,6 +128,20 @@ async function main() {
   await returningEngine.initialize();
   returningEngine.model.cache.math.records.a.nodes[0].name='Changed since last visit';
   assert.equal(returningEngine.state().content_notifications.length,1);
+  const notice=returningEngine.state().content_notifications[0];
+  assert.equal(notice.acknowledged,false);
+  assert.equal(returningEngine.state().content_notifications[0].id,notice.id,'Polling must not create duplicates');
+  await returningEngine.action('/api/settings',{acknowledge_notifications:[notice.id,'unknown']});
+  assert.equal(returningEngine.state().content_notifications[0].acknowledged,true);
+  assert.deepEqual(Array.from(returningEngine.settings.acknowledged_notifications),[notice.id]);
+  const readSnapshot={schema:1,user:'a',origin,model:structuredClone(returningEngine.model),settings:structuredClone(returningEngine.settings)};
+  const reloadEngine=new Engine(origin,async()=>structuredClone(readSnapshot));reloadEngine.identity=async()=>({id:'a'});
+  await reloadEngine.initialize();
+  assert.equal(reloadEngine.state().content_notifications[0].acknowledged,true,'Acknowledgment persists across loads');
+  reloadEngine.model.cache.math.records.a.nodes[0].name='A further edit';
+  assert.equal(reloadEngine.state().content_notifications.length,2);
+  assert.equal(reloadEngine.state().content_notifications[0].acknowledged,false,'A later edit needs a new acknowledgment');
+  await assert.rejects(reloadEngine.action('/api/settings',{acknowledge_notifications:'all'}));
   returningEngine.expire();assert.equal(returningEngine.state().content_notifications.length,0);
   console.log('Notifications: session baselines, first-load silence, changes, safe removals, cache upgrades and account isolation passed.');
   // Older verified records must be upgraded even when Blackboard's revision

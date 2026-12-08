@@ -42,9 +42,14 @@ added, updated and removed course content compared with the saved data from your
 previous visit. Open an added or updated item to view it in Blackboard. The feed
 always follows your active course and activity filters, even when **Hide filtered
 assignments** is off. Your first load (including after clearing cached data)
-establishes the starting snapshot without notifications. Refreshing keeps the
-same comparison point for the current page; reopening WhiteBoard starts a new
-comparison from the latest saved content. Failed requests are not removals, and
+establishes the starting snapshot without notifications. A red dot on Home and
+the Notifications heading indicates unread notices in the current filter.
+Only **Acknowledge** marks a notice as read; opening it or revisiting Home does
+not. **Acknowledge all** marks all notices in the current filter as read.
+Acknowledged notices stay visible, and both notices and their read state survive
+reloads. Later edits produce new unread notices. Refreshing keeps the same
+comparison point for the current page; reopening WhiteBoard checks for further
+changes from the latest saved content. Failed requests are not removals, and
 missing items appear as removed only after two complete checks confirm it.
 
 The **Original Blackboard** button at the top restores the original page. This
