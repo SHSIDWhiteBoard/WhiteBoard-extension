@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "WhiteBoard for Blackboard",
-  "version": "0.1.0",
+  "version": "0.1.0.1",
+  "version_name": "0.1.0-beta.1",
   "description": "Your WhiteBoard dashboard, assignments, grades and searchable course files inside Blackboard.",
   "permissions": ["storage"],
   "host_permissions": ["https://shs.blackboardchina.cn/*"],

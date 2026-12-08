@@ -1,10 +1,11 @@
-# WhiteBoard Chrome extension
+# WhiteBoard Chrome / Edge extension
 
 WhiteBoard brings your courses, assignments, grades, calendar and searchable
-course files into Blackboard using your existing Chrome sign-in.
+course files into Blackboard using your existing browser sign-in.
 
-This is the standalone **0.1.0 development preview**. It is loaded unpacked and
-is not yet published on the Chrome Web Store. Submissions, tests and downloads
+This is **0.1.0 Beta 1**, a GitHub prerelease for Chrome and Microsoft Edge.
+It is loaded unpacked and is not published on the Chrome Web Store or Edge Add-ons.
+Submissions, tests and downloads
 continue to use Blackboard's native pages.
 
 ## WhiteBoard projects
@@ -16,14 +17,24 @@ Both projects are maintained under [SHSIDWhiteBoard](https://github.com/SHSIDWhi
 
 ## Install
 
-1. Install Python 3.10 or newer and run `python tools/build_extension.py`.
-2. Open `chrome://extensions` and enable **Developer mode**.
-3. Choose **Load unpacked**, then select `dist/WhiteBoard-extension`.
-4. Visit your school's Blackboard site and sign in normally. The default build
-   targets `https://shs.blackboardchina.cn`.
+1. Download `WhiteBoard-extension-0.1.0-beta.1.zip` from the
+   [Beta 1 release](https://github.com/SHSIDWhiteBoard/WhiteBoard-extension/releases/tag/v0.1.0-beta.1).
+2. Extract the ZIP into a permanent folder.
+3. Open `chrome://extensions` in Chrome or `edge://extensions` in Edge, and enable
+   **Developer mode**.
+4. Choose **Load unpacked**, then select the extracted folder containing `manifest.json`.
+5. Visit <https://shs.blackboardchina.cn>, sign in normally, and refresh any existing
+   Blackboard tab. The release supports this exact school origin.
 
-The builder also creates `dist/WhiteBoard-extension.zip`. Extract it before
-loading it into Chrome. Keep the unpacked folder in a permanent location.
+To build from source, install Python 3.10 or newer and run
+`python tools/build_extension.py`. Load `dist/WhiteBoard-extension`; the builder
+also creates `dist/WhiteBoard-extension.zip`.
+
+For updates, replace the files in the same installed folder, click **Reload** on
+its extension card, and refresh Blackboard. Keep the folder path and extension
+installation unchanged to retain local settings and cached data. GitHub beta ZIPs
+do not update automatically. Removing the extension deletes its local data.
+See the [changelog](docs/releases/CHANGELOG.md) for this beta's features and fixes.
 
 Read the [installation and privacy guide](docs/chrome-extension.md) for supported
 features, account storage, refresh behavior and current limitations.

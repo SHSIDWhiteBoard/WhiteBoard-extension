@@ -10,6 +10,7 @@ These guides describe maintained Git files. Generated builds, environments, cach
 | Entry | Purpose |
 | --- | --- |
 | [development/](development/README.md) | Inherited housekeeping, commit, release, and guide maintenance rules. |
+| [releases/](releases/README.md) | Version history and beta release notes. |
 | [chrome-extension.md](chrome-extension.md) | Extension installation, features, native-page behavior, local privacy, development and validation. |
 | [README.md](README.md) | Directory purpose, maintained-entry inventory, and usage instructions. |
 <!-- END DIRECTORY GUIDE -->

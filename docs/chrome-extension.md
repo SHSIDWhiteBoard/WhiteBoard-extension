@@ -1,14 +1,14 @@
-# WhiteBoard for Blackboard — Chrome extension preview
+# WhiteBoard for Blackboard — Chrome / Edge extension beta
 
 The extension puts WhiteBoard's dashboard directly over Blackboard's browsing
-pages. You sign in on Blackboard as usual, in your existing Chrome profile.
+pages. You sign in on Blackboard as usual, in your existing Chrome or Edge profile.
 There is no separate WhiteBoard login, desktop helper, or password store.
 
 ## Install locally
 
 1. Build with `python tools/build_extension.py` from this repository, or extract
-   the supplied `WhiteBoard-extension.zip` into a permanent folder.
-2. Open `chrome://extensions` in Chrome and turn on **Developer mode**.
+   the release ZIP `WhiteBoard-extension-0.1.0-beta.1.zip` into a permanent folder.
+2. Open `chrome://extensions` in Chrome or `edge://extensions` in Edge and turn on **Developer mode**.
 3. Click **Load unpacked** and select **`dist/WhiteBoard-extension`** (or the
    extracted folder containing `manifest.json`). Do not select the source
    `extension/` directory; the build adds the shared interface to it.
@@ -16,13 +16,23 @@ There is no separate WhiteBoard login, desktop helper, or password store.
    home page. WhiteBoard appears automatically. Refresh an already-open school
    tab after installing the extension.
 
-Pin **WhiteBoard for Blackboard** in Chrome's extensions menu for a toolbar
+Pin **WhiteBoard for Blackboard** in your browser's extensions menu for a toolbar
 shortcut. The toolbar button opens the dashboard from other pages.
 
-This is an unpacked development preview, not a Chrome Web Store release. Keep
+This is an unpacked GitHub beta, not a Chrome Web Store or Edge Add-ons release. Keep
 the extracted folder where it is after loading it. The extension uses browser
 JavaScript and does not require Windows or Apple silicon desktop installers.
-Chrome on macOS has not yet been tested; Safari extensions need a separate port.
+Chrome and Edge on macOS have not yet been tested; Safari extensions need a separate port.
+
+## Updating a beta
+
+Replace the files in the same installed folder with the new release's extracted
+files, use **Reload** on its card in the browser's extensions page, then refresh
+Blackboard. Keep the installation and folder path to retain local data. Removing
+the extension deletes that data. GitHub ZIP releases do not update automatically.
+The numeric browser version for Beta 1 is `0.1.0.1`; its display version and GitHub
+tag are `0.1.0-beta.1` and `v0.1.0-beta.1`. Later releases must increase the numeric
+version as well as changing their readable beta label.
 
 ## What works
 

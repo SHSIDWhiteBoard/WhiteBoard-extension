@@ -10,7 +10,8 @@ END_GUIDE = '<!-- END DIRECTORY GUIDE -->'
 BUNDLES = {'.icon', '.dmgcanvas'}
 
 # New maintained directories must have an explicit purpose.
-DIRECTORIES = {'.': 'Standalone WhiteBoard Chrome extension, shared interface, tests, and build tools.',
+DIRECTORIES = {'docs/releases': 'Version history and beta release notes.',
+ '.': 'Standalone WhiteBoard Chrome extension, shared interface, tests, and build tools.',
  '.github': 'GitHub automation configuration.',
  '.github/workflows': 'Build and synthetic browser verification for the Chrome extension.',
  'extension': 'Manifest V3 scripts, browser crawler, storage worker, and interface adapter.',
@@ -21,7 +22,8 @@ DIRECTORIES = {'.': 'Standalone WhiteBoard Chrome extension, shared interface, t
  'docs': 'Extension installation, privacy, and development documentation.',
  'docs/development': 'Inherited housekeeping, commit, release, and guide maintenance rules.'}
 
-FILES = {'UPSTREAM.md': 'Source provenance and extraction revision.',
+FILES = {'CHANGELOG.md': 'User-facing extension changes grouped by release.',
+ 'UPSTREAM.md': 'Source provenance and extraction revision.',
  'requirements-test.txt': 'Dependencies for synthetic browser verification.',
  'extension.yml': 'Builds and tests the extension and uploads its ZIP artifact.',
  'chrome-extension.md': 'Extension installation, features, native-page behavior, local privacy, '
