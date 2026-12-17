@@ -129,6 +129,16 @@ async function main() {
   returningEngine.model.cache.math.records.a.nodes[0].name='Changed since last visit';
   assert.equal(returningEngine.state().content_notifications.length,1);
   const notice=returningEngine.state().content_notifications[0];
+  assert.equal(notice.summary,'Location changed');
+  assert(!('details' in notice),'Large text snapshots are only sent when details open');
+  const log=await returningEngine.action('/api/notification',{id:notice.id});
+  assert.equal(log.before.path.join(' / '),'Math / a');
+  assert.equal(log.after.path.join(' / '),'Math / Changed since last visit');
+  await assert.rejects(returningEngine.action('/api/notification',{id:'not-known'}));
+  const legacy=core.legacyNoticeDetails({title:'Notes',course_id:'math',course:'Math',
+    revision_key:JSON.stringify(['updated',JSON.stringify([null,[{name:'Notes',description:'Saved text',parent:'math:unit'}]]),null])});
+  assert.equal(legacy.path.join(' / '),'Math / Folder ID unit / Notes');
+  assert.equal(legacy.description,'Saved text');
   assert.equal(notice.acknowledged,false);
   assert.equal(returningEngine.state().content_notifications[0].id,notice.id,'Polling must not create duplicates');
   await returningEngine.action('/api/settings',{acknowledge_notifications:[notice.id,'unknown']});
@@ -141,6 +151,23 @@ async function main() {
   reloadEngine.model.cache.math.records.a.nodes[0].name='A further edit';
   assert.equal(reloadEngine.state().content_notifications.length,2);
   assert.equal(reloadEngine.state().content_notifications[0].acknowledged,false,'A later edit needs a new acknowledgment');
+  const latest=reloadEngine.state().content_notifications[0];
+  reloadEngine.model.cache.math.records.a.nodes[0].name='Changed since last visit';
+  const reversal=reloadEngine.state().content_notifications[0];
+  assert.notEqual(reversal.id,notice.id);
+  assert.equal((await reloadEngine.action('/api/notification',{id:reversal.id})).before.path.at(-1),'A further edit');
+  assert.equal((await reloadEngine.action('/api/notification',{id:latest.id})).after.path.at(-1),'A further edit');
+  const sample=new Engine(origin,async()=>({}));
+  context.document={cookie:''};context.TextDecoder=TextDecoder;
+  for(const [type,range,expected] of [['text/plain','bytes 0-3/4','test'],['text/plain','bytes 0-3/8',null],['text/plain','bytes 0-7/8',null],['text/html','bytes 0-3/4',null],['text/plain','bytes 0-65536/65537',null]]){
+    context.fetch=async()=>new Response('test',{status:206,headers:{'Content-Type':type,'Content-Range':range}});
+    assert.equal(await sample.request('/sample.txt',{textFile:true,cache:false}),expected);
+  }
+  let reads=0;
+  sample.request=async()=>{reads++;return 'sample';};
+  const textNode={id:'math:doc',kind:'file',extension:'txt',url:origin+'/sample.txt'};
+  await sample.captureTextFiles([textNode,{...textNode,url:'https://elsewhere.example/a.txt'},{...textNode,extension:'pdf'},{...textNode,size:65537}]);
+  assert.equal(reads,1,'Only small, school-hosted text files are fetched');
   await assert.rejects(reloadEngine.action('/api/settings',{acknowledge_notifications:'all'}));
   returningEngine.expire();assert.equal(returningEngine.state().content_notifications.length,0);
   console.log('Notifications: session baselines, first-load silence, changes, safe removals, cache upgrades and account isolation passed.');

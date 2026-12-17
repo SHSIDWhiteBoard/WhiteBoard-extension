@@ -147,6 +147,19 @@ assert(notifications.includes('id="acknowledge-all" disabled'));
 vm.runInContext("state.content_notifications=[];state.inactivity='all'",c);
 assert(vm.runInContext('homeNotifications()',c).includes('No content changes'));
 console.log('Notifications UI: Home placement, strict course/activity filtering, empty filters, safe links and escaped names passed.');
+const compareLines=(before,after)=>vm.runInContext('diffLines(before,after)',Object.assign(c,{before,after}));
+const diff=compareLines('First\nRepeat\nOld\nRepeat\nLast','First\nRepeat\nNew\nExtra\nRepeat\nLast');
+assert.deepEqual(Array.from(diff,r=>r.type),['same','same','removed','added','added','same','same']);
+assert.equal(diff.at(-1).old,5);assert.equal(diff.at(-1).current,6);
+assert.deepEqual(Array.from(compareLines('','One\nTwo'),r=>r.type),['added','added']);
+assert.deepEqual(Array.from(compareLines('Old',''),r=>r.type),['removed']);
+assert.equal(compareLines('a\r\nb','a\nb').every(row=>row.type==='same'),true);
+const big=Array.from({length:1800},(_,i)=>String(i));
+const largeDiff=compareLines(big.join('\n'),['top',...big.slice(1,-1),'bottom'].join('\n'));
+assert.equal(largeDiff.filter(r=>r.type==='same').length,1798);
+assert(vm.runInContext("changeDiff('File','<script>&lt;','<img>').includes('&lt;script&gt;&amp;lt;')",c));
+assert(vm.runInContext("notificationLog({},null).includes('not saved')",c));
+console.log('Notification comparisons preserve repeated and unchanged lines, numbering, additions, removals and literal source text.');
 
 vm.runInContext(`
 state.home_due=[

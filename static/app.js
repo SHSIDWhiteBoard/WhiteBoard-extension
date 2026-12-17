@@ -282,6 +282,8 @@ function controlOf(event) {
 
 function onClick(event) {
   const source = controlOf(event);
+  const details = source?.closest('[data-notification-details]');
+  if (details) { showNotificationDetails(details.dataset.notificationDetails); return; }
   const acknowledge = source?.closest('[data-notification-ack]');
   if (acknowledge || source?.closest('#acknowledge-all')) {
     const ids = acknowledge ? [acknowledge.dataset.notificationAck] : visibleNotifications().filter(item => !item.acknowledged).map(item => item.id);
@@ -998,6 +1000,8 @@ async function refreshNow(full = false, retryFailed = false) {
 
 function render() {
   applyUiFont(state && state.ui_font);
+  const dialog = document.getElementById('notification-details');
+  if (dialog && (route !== '/home' || needsLogin() || !visibleNotifications().some(n => n.id === dialog.dataset.notice))) dialog.close();
   const app = document.getElementById("app");
   if (loading && (needsLogin() || route === "/login")) {
     app.innerHTML = loadingView();
@@ -1414,9 +1418,134 @@ function homeNotifications() {
   const rows = changes.map(item => {
     const label = labels[item.change] || 'Updated';
     const name = item.url ? `<button class="text-btn notification-link" type="button" data-open="${escapeAttr(item.url)}" data-title="${escapeAttr(item.title)}">${escapeHtml(item.title)}</button>` : `<strong>${escapeHtml(item.title)}</strong>`;
-    return `<li class="notification-row${item.acknowledged ? ' notification-read' : ''}"><span class="notification-kind notification-${labels[item.change] ? item.change : 'updated'}">${label}</span><div>${name}<div class="muted">${escapeHtml(item.course)}</div></div><button class="outline-btn notification-ack" type="button" data-notification-ack="${escapeAttr(item.id)}" aria-label="${item.acknowledged ? 'Acknowledged' : 'Acknowledge'}: ${escapeAttr(item.title)}" ${item.acknowledged ? 'disabled' : ''}>${item.acknowledged ? 'Acknowledged' : 'Acknowledge'}</button></li>`;
+    return `<li class="notification-row${item.acknowledged ? ' notification-read' : ''}"><span class="notification-kind notification-${labels[item.change] ? item.change : 'updated'}">${label}</span>
+      <div>${name}<div class="muted">${escapeHtml(item.course)}</div><div class="notification-summary">${escapeHtml(item.summary || 'Earlier change · limited details')}</div></div>
+      <span class="notification-actions"><button class="outline-btn notification-ack" type="button" data-notification-ack="${escapeAttr(item.id)}" aria-label="${item.acknowledged ? 'Acknowledged' : 'Acknowledge'}: ${escapeAttr(item.title)}" ${item.acknowledged ? 'disabled' : ''}>${item.acknowledged ? 'Acknowledged' : 'Acknowledge'}</button>
+      <button class="outline-btn" type="button" data-notification-details="${escapeAttr(item.id)}" aria-label="See details for ${escapeAttr(item.title)}">See details</button></span></li>`;
   }).join('');
   return `<section class="home-notifications" aria-labelledby="home-notifications"><div class="notification-heading"><h3 id="home-notifications">Notifications ${notificationDot()}</h3><button class="outline-btn" type="button" id="acknowledge-all" ${changes.some(item => !item.acknowledged) ? '' : 'disabled'}>Acknowledge all</button></div><p class="muted">Course content changes. Notices stay here after you acknowledge them.</p>${rows ? `<ul class="notification-list">${rows}</ul>` : '<p class="empty">No content changes in your selected courses.</p>'}</section>`;
+}
+
+async function showNotificationDetails(id) {
+  const item = visibleNotifications().find(n => n.id === id);
+  if (!item || document.getElementById('notification-details')) return;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'notification-details';
+  dialog.dataset.notice = id;
+  dialog.setAttribute('aria-labelledby', 'change-title');
+  dialog.innerHTML = `<header><div><div class="muted">${escapeHtml(item.course)} · ${escapeHtml(item.change)}${item.detected ? ' · ' + escapeHtml(new Date(item.detected).toLocaleString()) : ''}</div>
+    <h2 id="change-title">${escapeHtml(item.title)}</h2></div><button class="outline-btn" type="button" autofocus>Close</button></header>
+    <div class="change-log">Loading details…</div>`;
+  dialog.querySelector('button').onclick = () => dialog.close();
+  dialog.addEventListener('close', () => dialog.remove(), {once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+  const log = dialog.querySelector('.change-log');
+  try {
+    const details = await api('/api/notification', {id});
+    if (dialog.open) log.innerHTML = notificationLog(item, details);
+  } catch (error) { log.textContent = error.message || 'Could not load change details.'; }
+}
+
+// Match common lines before emitting edits, so insertions do not mark every
+// following line as changed. Bound the comparison table for very large files.
+function diffLines(before, after) {
+  const lines = text => text ? text.replace(/\r\n?/g, '\n').split('\n') : [];
+  const a = lines(before), b = lines(after), rows = [];
+  let i = 0, j = 0, endA = a.length, endB = b.length;
+  const keep = () => rows.push({type:'same',text:a[i],old:++i,current:++j});
+  const remove = () => rows.push({type:'removed',text:a[i],old:++i});
+  const add = () => rows.push({type:'added',text:b[j],current:++j});
+  while (i < endA && j < endB && a[i] === b[j]) keep();
+  while (i < endA && j < endB && a[endA-1] === b[endB-1]) { endA--; endB--; }
+  const start = i, width = endB - j + 1, cells = (endA - i + 1) * width;
+  if (i < endA && j < endB && cells <= 2000000) {
+    const lengths = new Uint32Array(cells);
+    for (let x=endA-1; x>=start; x--) for (let y=endB-1; y>=start; y--) {
+      const k = (x-start)*width + y-start;
+      lengths[k] = a[x] === b[y] ? lengths[k+width+1]+1 : Math.max(lengths[k+width], lengths[k+1]);
+    }
+    while (i < endA && j < endB) {
+      const k = (i-start)*width + j-start;
+      if (a[i] === b[j]) keep();
+      else if (lengths[k+width] >= lengths[k+1]) remove();
+      else add();
+    }
+  } else if (i < endA && j < endB) {
+    // Use ordered matching positions when the full table would be too large.
+    const positions = new Map();
+    for (let y=endB-1; y>=j; y--) {
+      if (!positions.has(b[y])) positions.set(b[y], []);
+      positions.get(b[y]).push(y);
+    }
+    while (i < endA && j < endB) {
+      const matches = positions.get(a[i]);
+      while (matches?.length && matches.at(-1) < j) matches.pop();
+      if (!matches?.length) { remove(); continue; }
+      while (j < matches.at(-1)) add();
+      keep();
+    }
+  }
+  while (i < endA) remove();
+  while (j < endB) add();
+  while (i < a.length) keep();
+  return rows;
+}
+
+function changeDiff(title, before, after) {
+  if (!before && !after) return '';
+  const rows = diffLines(before, after);
+  const added = rows.filter(r => r.type === 'added').length;
+  const removed = rows.filter(r => r.type === 'removed').length;
+  const lines = rows.map(row => {
+    const sign = row.type === 'added' ? '+' : row.type === 'removed' ? '−' : ' ';
+    // Preserve literal entities in source files; only escape for HTML output.
+    const text = row.text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+    return `<div class="diff-line diff-${row.type}"><span>${row.old || ''}</span><span>${row.current || ''}</span><span>${sign}</span><code>${text}</code></div>`;
+  }).join('');
+  return `<section class="change-diff"><h3>${escapeHtml(title)}</h3>
+    <div class="diff-head"><span>Old</span><span>New</span><span></span><span>${added} added · ${removed} removed · ${rows.length-added-removed} unchanged</span></div>${lines}</section>`;
+}
+
+function notificationLog(item, details) {
+  if (!details) return '<p>This notification predates change tracking. The original paths and text were not saved.</p>';
+  const {before,after} = details;
+  const row = (label, value) => `<dt>${label}</dt><dd>${escapeHtml(value)}</dd>`;
+  const fields = [];
+  const date = ts => ts ? new Date(ts * 1000).toLocaleString() : 'None';
+  if (details.legacy) {
+    fields.push(row('Saved location', details.path.join(' / ')));
+    if (details.modified) fields.push(row('Modified', date(details.modified)));
+    return `<p>Only one version was saved for this earlier notification.</p><dl>${fields.join('')}</dl>
+      ${details.description ? `<h3>Saved description</h3><pre>${escapeHtml(details.description)}</pre>` : ''}`;
+  }
+  if (before) fields.push(row('Before', before.path.join(' / ')));
+  if (after) fields.push(row('After', after.path.join(' / ')));
+  if ((!before || !after) && (before || after).modified) fields.push(row('Modified', date((before || after).modified)));
+  if (before && after) {
+    if (before.modified !== after.modified) fields.push(row('Modified', date(before.modified)+' → '+date(after.modified)));
+    if (before.due !== after.due) fields.push(row('Due date', date(before.due)+' → '+date(after.due)));
+    if (before.kind !== after.kind) fields.push(row('Item type', before.kind+' → '+after.kind));
+    if (details.linkChanged) fields.push(row('Link', 'The destination changed.'));
+  }
+  const diffs = [changeDiff('Description', before?.description, after?.description)];
+  if (details.markup) diffs.push(changeDiff('Formatting and links (HTML)', ...details.markup));
+  if ((before?.resources?.length || after?.resources?.length) && JSON.stringify(before?.resources) !== JSON.stringify(after?.resources))
+    diffs.push(changeDiff('Files and links', before?.resources.join('\n'), after?.resources.join('\n')));
+  const oldFiles = new Map((before?.files || []).map(f=>[f.key,f]));
+  const newFiles = new Map((after?.files || []).map(f=>[f.key,f]));
+  let unavailable = (after || before).kind === 'file' && !oldFiles.size && !newFiles.size;
+  for (const key of new Set([...oldFiles.keys(), ...newFiles.keys()])) {
+    const old = oldFiles.get(key), current = newFiles.get(key);
+    if ((!old && before?.fileKeys.includes(key)) || (!current && after?.fileKeys.includes(key))) {
+      unavailable = true;
+      continue;
+    }
+    diffs.push(changeDiff((current || old).name, old?.text, current?.text));
+  }
+  const note = unavailable ? 'File text is unavailable for this comparison. Only saved Blackboard details are shown.' :
+    !diffs.some(Boolean) ? 'There is no saved text to compare for this item.' : '';
+  return `<strong>${escapeHtml(item.summary)}</strong><dl>${fields.join('')}</dl>${note ? `<p class="muted">${note}</p>` : ''}${diffs.join('')}`;
 }
 
 function assignmentMode() {

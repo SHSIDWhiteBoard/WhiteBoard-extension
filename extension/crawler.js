@@ -15,7 +15,7 @@ globalThis.WBCrawler = class {
     this.model={user:this.user,courses:[],nodes:[],deadlines:[],grades:[],cache:{}};
     this.settings={};this.cache.clear();this.notificationBaseline=null;
   }
-  async request(path,{json=true,cache=true,method='GET',headers={},metadata=false}={}){
+  async request(path,{json=true,cache=true,method='GET',headers={},metadata=false,textFile=false}={}){
     const url=new URL(path,this.origin);
     if(url.origin!==this.origin||url.protocol!=='https:'||url.username||url.password)throw Error('Blocked a request outside the school origin.');
     const key=method+':'+url.href;
@@ -36,8 +36,34 @@ globalThis.WBCrawler = class {
           if(attempt<2)continue;return {status:res.status,data:null,text:''};
         }
         if(metadata){const row={status:res.status,headers:Object.fromEntries(['content-type','content-length','content-range','content-encoding'].map(k=>[k,res.headers.get(k)||'']))};await res.body?.cancel();return row;}
+        let rangeSize;
+        if(textFile){
+          const mime=res.headers.get('content-type')||'';
+          const range=/^bytes 0-(\d+)\/(\d+)$/.exec(res.headers.get('content-range')||'');
+          if(res.status===206&&range&&Number(range[1])+1===Number(range[2]))rangeSize=Number(range[2]);
+          if((res.status!==200&&!rangeSize)||rangeSize>65536||Number(res.headers.get('content-length'))>65536||
+             !/^(text\/(plain|csv|markdown|tab-separated-values|javascript|xml|x-[\w-]+)|application\/(json|javascript|xml|octet-stream))(;|$)/i.test(mime)){
+            await res.body?.cancel();return null;
+          }
+        }
         let text='',bytes=0;
-        if(res.body){const reader=res.body.getReader(),decoder=new TextDecoder();try{while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>8*1024*1024)throw Error('Blackboard response exceeded the 8 MB safety limit.');text+=decoder.decode(value,{stream:true});}text+=decoder.decode();}finally{await reader.cancel();}}
+        if(res.body){
+          const reader=res.body.getReader(),decoder=new TextDecoder();
+          try{
+            while(true){
+              const {done,value}=await reader.read();if(done)break;
+              bytes+=value.byteLength;
+              if(textFile&&bytes>65536)return null;
+              if(bytes>8*1024*1024)throw Error('Blackboard response exceeded the 8 MB safety limit.');
+              text+=decoder.decode(value,{stream:true});
+            }
+            text+=decoder.decode();
+          }finally{await reader.cancel();}
+        }
+        if(textFile){
+          if((rangeSize&&rangeSize!==bytes)||/[\x00\ufffd]/.test(text)||/^\s*<(?:!doctype html|html|form)\b/i.test(text))return null;
+          return text.replace(/\r\n?/g,'\n');
+        }
         if(/id\s*=\s*["']loginForm["']/i.test(text)){const error=Error('Your Blackboard session expired.');error.auth=true;throw error;}
         let data=null;if(json&&text){try{data=JSON.parse(text);}catch{}}
         const row={status:res.status,data,text};
@@ -127,7 +153,10 @@ globalThis.WBCrawler = class {
     if(this.external){
       const peer=await this.remote({type:'peer-progress',user:this.user});
       await this.verify();
-      const saved=await this.remote({type:'load',user:this.user});if(this.validSaved(saved)){this.model=saved.model;this.settings=saved.settings||{};this.settingsUpdated=saved.settingsUpdated||0;}
+      const saved=await this.remote({type:'load',user:this.user});if(this.validSaved(saved)){
+        this.model=saved.model;this.settings=saved.settings||{};this.settingsUpdated=saved.settingsUpdated||0;
+        if(this.notificationBaseline)this.notificationBaseline=WBCore.contentSnapshot(this.model,this.origin);
+      }
       if(peer?.busy)return {...peer,message:'Another tab: '+peer.message};
       this.external=false;this.job.busy=false;this.job.revision++;
     }return this.job;
@@ -266,6 +295,19 @@ globalThis.WBCrawler = class {
     }
     return inv;
   }
+  async captureTextFiles(nodes){
+    const files=[];
+    for(const node of nodes){
+      if(node.kind!=='file'||!(/^(txt|md|markdown|csv|tsv|json|log|py|js|java|cpp|c|h|css|xml)$/i.test(node.extension))||
+         node.size>65536||new URL(node.url).origin!==this.origin)continue;
+      this.check();
+      try{
+        const text=await this.request(node.url,{json:false,cache:false,textFile:true,headers:{Range:'bytes=0-65536'}});
+        if(typeof text==='string')files.push({key:WBCore.fileKey(node),name:node.name,text});
+      }catch(error){if(error.auth||this.cancelled)throw error;}
+    }
+    return files;
+  }
   async course(course,full,retry){
     const cid=course.id,id=encodeURIComponent(cid),base=`/learn/api/public/v1/courses/${id}/contents`,old=this.model.cache[cid]||{records:{}};
     const inv=this.inventories?.get(cid)||await this.inventory(course);
@@ -276,6 +318,7 @@ globalThis.WBCrawler = class {
       const folder=raw.hasChildren||/folder|lesson/.test(WBCore.handler(raw))||previous?.nodes?.[0]?.kind==='folder';
       const descriptionVersion=folder?2:1;
       if(!full&&previous?.verified&&previous.description_version===descriptionVersion&&rev&&JSON.stringify(previous.revision)===JSON.stringify(rev)){
+        previous.textFiles??=await this.captureTextFiles(previous.nodes);
         previous.missing=0;this.model.stats.reused++;continue;
       }
       let item=raw,detailStatus,detailReason='Item details could not be read.',verified=true;
@@ -317,7 +360,9 @@ globalThis.WBCrawler = class {
       if(!verified&&previous){records[iid]={...previous,verified:false,missing:0};continue;}
       const oldNodes=new Map((previous?.nodes||[]).map(n=>[n.url,n]));
       for(const n of nodes){const prior=oldNodes.get(n.url);if(prior&&JSON.stringify(previous?.revision)===JSON.stringify(rev)){n.size=prior.size;n.size_checked=prior.size_checked;}}
-      records[iid]={revision:rev,verified,nodes,missing:0,description_version:descriptionVersion};this.model.stats[previous?'changed':'added']++;
+      const textFiles=await this.captureTextFiles(nodes);
+      const fileDescription=nodes[0]!==parent?{description:parent.description,description_html:parent.description_html}:null;
+      records[iid]={revision:rev,verified,nodes,missing:0,description_version:descriptionVersion,textFiles,fileDescription};this.model.stats[previous?'changed':'added']++;
     }
     if(complete){for(const iid of Object.keys(records)){if(seen.has(iid))continue;records[iid].missing=(records[iid].missing||0)+1;if(records[iid].missing>=2){delete records[iid];this.model.stats.removed++;}else this.model.stats.pending_removal++;}}
     else for(const [iid,prior] of Object.entries(old.records||{}))if(records[iid])records[iid].missing=prior.missing||0;
@@ -327,21 +372,35 @@ globalThis.WBCrawler = class {
   }
   collectNotifications(){
     const feed=this.model.content_notifications||=[];
-    for(const change of WBCore.contentChanges(this.notificationBaseline,this.model,this.origin)){
-      // Keep previously seen notices, including acknowledged ones. A later edit
-      // of the same item is a separate unread notice with its own identity.
-      if(feed.some(n=>n.item_id===change.id&&n.revision_key===change.revision_key))continue;
-      feed.unshift({...change,item_id:change.id,id:crypto.randomUUID()});
+    if(!this.notificationBaseline)return feed;
+    const current=WBCore.contentSnapshot(this.model,this.origin);
+    for(const change of WBCore.contentChanges(this.notificationBaseline,this.model,this.origin,current)){
+      feed.unshift({...change,item_id:change.id,id:crypto.randomUUID(),detected:Date.now()});
+    }
+    // Compare each subsequent edit with the last observed version, including
+    // reversions. Keep the previous evidence for inaccessible records.
+    for(const [id,course] of Object.entries(current)){
+      if(!this.model.cache[id])continue;
+      const prior=this.notificationBaseline[id];
+      if(prior&&!course.complete){
+        Object.assign(prior.records,course.records);
+        prior.known=[...new Set([...prior.known,...course.known])];
+      }else this.notificationBaseline[id]=course;
     }
     return feed;
   }
   state(){
     const result=WBCore.presentation(this.model,this.settings,this.job,this.origin),read=new Set(this.settings.acknowledged_notifications||[]);
     result.auth_required=!!this.job.auth_required;
-    result.content_notifications=this.collectNotifications().map(({revision_key,...notice})=>({...notice,acknowledged:read.has(notice.id)}));
+    result.content_notifications=this.collectNotifications().map(({revision_key,details,...notice})=>({...notice,acknowledged:read.has(notice.id)}));
     return result;
   }
   async action(path,body){
+    if(path==='/api/notification'){
+      const notice=this.model.content_notifications?.find(n=>n.id===body.id);
+      if(!notice||this.job.auth_required)throw Error('This notification is no longer available.');
+      return notice.details||WBCore.legacyNoticeDetails(notice);
+    }
     if(path==='/api/state'){await this.progress();return this.state();}
     if(path==='/api/progress')return this.progress();
     if(path==='/api/session'){await this.verify();return {auth_required:!!this.job.auth_required};}

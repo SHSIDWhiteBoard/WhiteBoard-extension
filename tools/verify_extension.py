@@ -63,11 +63,17 @@ def main():
                 if state.get('grade_fail'):
                     route.fulfill(status=500,content_type='text/html',body='<h1>Unavailable</h1>');return
                 route.fulfill(content_type='text/html',body='<div class="itemRow"><div class="gradable"><a>Essay</a><a>Assignment</a></div><span class="grade"><span class="hideoff">Grade:</span>8</span><span class="pointsPossible">/ 10</span><div class="feedback">Well explained</div></div>');return
+            elif '/_n_1/' in path and path.endswith('/download'):
+                body=('Read this\n'+('New example' if state.get('edit') else 'Old example')+'\nKeep this line\n<script>unsafe()</script>').encode()
+                if request.headers.get('range')=='bytes=0-0':
+                    route.fulfill(status=206,headers={'Content-Type':'text/plain','Content-Range':f'bytes 0-0/{len(body)}'},body=body[:1]);return
+                route.fulfill(status=206,headers={'Content-Type':'text/plain','Content-Range':f'bytes 0-{len(body)-1}/{len(body)}'},body=body);return
             elif path.endswith('/download'):
                 route.fulfill(status=206,headers={'Content-Type':'application/pdf','Content-Range':'bytes 0-0/2048','Content-Length':'1'},body='x');return
             elif path.endswith('/attachments'):
                 if state.get('folder_errors') and '/_p_1/' in path:status=403;data={}
-                else:data={'results':[] if '/_a_1/' in path or '/_n_1/' in path else [{'id':'_att_1','fileName':state['name']}]}
+                elif '/_n_1/' in path:data={'results':[{'id':'_text_1','fileName':'Example.txt'}]}
+                else:data={'results':[] if '/_a_1/' in path else [{'id':'_att_1','fileName':state['name']}]}
             elif path.endswith('/contents/_f_1'):
                 data={'id':'_f_1','description':{'rawText':folder_html}}
             elif path.endswith('/contents'):
@@ -78,7 +84,10 @@ def main():
                             {'id':'_a_1','title':'Essay','modified':'2026-12-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-assignment'},'url':ORIGIN+'/webapps/blackboard/execute/displayIndividualContent?course_id='+path.split('/courses/')[1].split('/')[0]+'&content_id=_a_1','body':{'rawText':description_html}}]
                     if '/_10_1/' in path:values[0]['body']={'rawText':folder_html}
                     if not state['missing']:values.append({'id':'_p_1','parentId':'_f_1','title':state['name'],'modified':state['revision'],'created':'2026-11-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-file'}})
-                    if state.get('new_content'):values.append({'id':'_n_1','title':'New reading','modified':'2026-12-03T00:00:00Z','contentHandler':{'id':'resource/x-bb-document'},'url':ORIGIN+'/reading'})
+                    if state.get('new_content'):
+                        values.append({'id':'_n_1','title':'New reading','modified':'2026-12-04T00:00:00Z' if state.get('edit') else '2026-12-03T00:00:00Z',
+                                       'parentId':'_f_1' if state.get('edit') else '', 'contentHandler':{'id':'resource/x-bb-document'},'url':ORIGIN+'/reading',
+                                       'body':'<p>Read chapter 1.</p><p>'+('Work in pairs.' if state.get('edit') else 'Work alone.')+'</p><p>Submit on Friday.</p>'})
                     data={'results':values}
             elif path.endswith('/children'):
                 if state.get('folder_errors') and '/_30_1/' not in path:
@@ -441,6 +450,15 @@ def main():
             frame().evaluate("async()=>{await api('/api/settings',{add_custom_filter:{name:'Math notifications',course_ids:['_10_1']},hide_filtered_assignments:false});await loadState();render()}")
             assert ui.locator('.notification-row').count()==2
             assert ui.locator('.notification-row .muted').all_text_contents()==['Math','Math']
+            assert ui.locator('[data-notification-details]').count()==2
+            ui.locator('.notification-row').filter(has_text='Changed.pdf').locator('[data-notification-details]').click()
+            log=ui.locator('#notification-details .change-log')
+            log.locator('dl').wait_for()
+            assert 'Math / Exercises / Practice.pdf' in log.inner_text() and 'Math / Exercises / Changed.pdf' in log.inner_text()
+            assert 'File text is unavailable' in log.inner_text()
+            page.keyboard.press('Escape')
+            ui.locator('#notification-details').wait_for(state='detached')
+            assert frame().evaluate('state.content_notifications.every(n=>!n.acknowledged)')
             assert ui.locator('#home-notifications .notification-dot').is_visible()
             assert ui.locator('nav [data-go="/home"] .notification-dot').is_visible()
             assert '(' not in ui.locator('#home-notifications').inner_text()
@@ -483,6 +501,28 @@ def main():
             frame().wait_for_function('()=>state.content_notifications.every(n=>n.acknowledged)')
             assert ui.locator('.notification-row').count()==6
             assert not ui.locator('nav [data-go="/home"] .notification-dot').is_visible()
+            state['edit']=True;ui.locator('#refresh').click();finished()
+            edited=ui.locator('.notification-row').filter(has_text='Math').filter(has_text='Location + Content changed')
+            edited.wait_for()
+            ui.locator('.home-notifications').screenshot(path=str(ROOT/'build/change-summaries.png'))
+            edited.locator('[data-notification-details]').click()
+            log.locator('dl').wait_for()
+            assert log.locator('dd').all_text_contents()[:2]==['Math / New reading','Math / Exercises / New reading']
+            assert log.locator('.diff-removed code').all_text_contents()==['Work alone.','Old example']
+            assert log.locator('.diff-added code').all_text_contents()==['Work in pairs.','New example']
+            assert 'Submit on Friday.' in log.locator('.diff-same code').all_text_contents()
+            assert '<script>unsafe()</script>' in log.inner_text() and not log.locator('script').count()
+            frame().evaluate('render()')
+            assert log.is_visible()
+            ui.locator('#notification-details').screenshot(path=str(ROOT/'build/notification-diff.png'))
+            ui.locator('#notification-details button').click()
+            assert frame().evaluate('state.content_notifications.filter(n=>!n.acknowledged).length')==2
+            page.reload();ui.locator('#shell').wait_for();finished()
+            edited.locator('[data-notification-details]').click()
+            log.locator('dl').wait_for()
+            assert 'Old example' in log.inner_text() and 'New example' in log.inner_text()
+            ui.locator('#notification-details button').click()
+            print('Notification paths, description and text file diffs, escape/close, unread state and reload persistence passed.',flush=True)
             print('Notification dots, individual acknowledgment, filtered acknowledge-all, explicit read state and persistence passed.',flush=True)
             print('Home notifications: first-load silence, additions, edits, confirmed removals, strict filters, links and reload baseline passed.',flush=True)
             print('Changed content, failed-scope retention and two-check removal passed.',flush=True)

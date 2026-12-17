@@ -57,9 +57,14 @@ the Notifications heading indicates unread notices in the current filter.
 Only **Acknowledge** marks a notice as read; opening it or revisiting Home does
 not. **Acknowledge all** marks all notices in the current filter as read.
 Acknowledged notices stay visible, and both notices and their read state survive
-reloads. Later edits produce new unread notices. Refreshing keeps the same
-comparison point for the current page; reopening WhiteBoard checks for further
-changes from the latest saved content. Failed requests are not removals, and
+reloads. Later edits produce new unread notices. Each notice summarizes the
+change. **See details** shows the paths before and after the change, along with
+the saved text. Green lines were added, red lines were removed and unshaded
+lines stayed the same. Viewing details leaves the notice unread. Earlier
+notifications may have only one saved version or a folder ID.
+
+Each refresh compares items with the last version WhiteBoard observed.
+Failed requests are not removals, and
 missing items appear as removed only after two complete checks confirm it.
 
 The **Original Blackboard** button at the top restores the original page. This
@@ -96,7 +101,8 @@ The extension asks for `storage` and access only to the configured school origin
 it does not request browser history or cookie-reading permission and has no
 analytics or external backend.
 
-Courses, deadlines, grades, file names, descriptions, URLs, sizes and preferences
+Courses, deadlines, grades, file names, descriptions, URLs, sizes, notification
+history, supported text file versions and preferences
 are saved in extension-owned IndexedDB, keyed by school origin and verified user
 ID. This data is local browser-profile storage, **not an encrypted vault**.
 Signing out hides it but retains it for the next verified login. Use **Settings →
@@ -124,8 +130,13 @@ and do not block other courses. Use **Grades → Retry failed courses** to retry
 failed grades without repeating the whole crawl.
 
 Refresh rechecks course and folder inventories and reuses records with unchanged
-revisions. It does not download file bodies. Missing sizes use HEAD or a one-byte
-range request; known sizes are reused. Unknown sizes are retried after a day.
+revisions. For line comparisons, WhiteBoard also reads small UTF-8 text files
+hosted on the school site, including plain text, Markdown, CSV and common source
+files. It saves only complete text up to 64 KiB per file. The first successful
+read establishes a baseline. PDFs, Office documents, external files and larger
+files have no line comparison. Their notices show available paths and Blackboard
+details. Missing sizes use HEAD or a one-byte range request. Known sizes are
+reused and unknown sizes are retried after a day.
 Files disappear locally only after two complete inventories omit them. A failed,
 inaccessible or truncated section retains the previous saved copy and displays
 an incomplete-course notice. Expand **Contents → Refresh coverage needs attention**
