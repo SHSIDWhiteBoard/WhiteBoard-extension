@@ -99,10 +99,10 @@ globalThis.WBCrawler = class {
     return saved?.origin===this.origin&&saved.user===this.user&&saved.schema===1&&
       ['courses','deadlines','grades','nodes'].every(k=>Array.isArray(saved.model?.[k]))&&saved.model?.cache&&typeof saved.model.cache==='object';
   }
-  async save(settingsOnly=false){
+  async save(settingsOnly=false,deleteNotification){
     this.check();await this.verify();this.check();
     if(!settingsOnly)this.collectNotifications();
-    const result=await this.remote({type:'save',user:this.user,settingsOnly,value:{schema:1,origin:this.origin,user:this.user,model:this.model,settings:this.settings,settingsUpdated:this.settingsUpdated||0,updated:Date.now()}});
+    const result=await this.remote({type:'save',user:this.user,settingsOnly,deleteNotification,value:{schema:1,origin:this.origin,user:this.user,model:this.model,settings:this.settings,settingsUpdated:this.settingsUpdated||0,updated:Date.now()}});
     if(result?.settings){this.settings=result.settings;this.settingsUpdated=result.settingsUpdated;}
   }
   async listing(path){
@@ -417,6 +417,12 @@ globalThis.WBCrawler = class {
     if(path==='/api/course')return {course_pages:this.state().course_pages};
     if(path==='/api/open'){await this.verify();return this.remote({type:'open',url:WBCore.safeURL(body.url,this.origin)});}
     if(path==='/api/settings'){
+      if(Object.hasOwn(body,'delete_notification')){
+        const id=body.delete_notification;
+        if(typeof id!=='string'||!id||!this.collectNotifications().some(n=>n.id===id))throw Error('Unknown notification.');
+        await this.save(true,id);
+        return this.state();
+      }
       if(Object.hasOwn(body,'acknowledge_notifications')){
         if(!Array.isArray(body.acknowledge_notifications)||body.acknowledge_notifications.some(id=>typeof id!=='string'))throw Error('Invalid notification selection.');
         const known=new Set(this.collectNotifications().map(n=>n.id)),read=new Set(this.settings.acknowledged_notifications||[]);

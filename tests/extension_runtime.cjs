@@ -93,6 +93,13 @@ async function main() {
   const storedFeed=vm.runInContext('notificationSaved',worker);
   assert.deepEqual(Array.from(storedFeed.model.content_notifications,n=>n.id),['recent','legacy']);
   assert.deepEqual(Array.from(storedFeed.settings.acknowledged_notifications),['recent']);
+  const staleSave=structuredClone(storedFeed);
+  await worker.dispatch({type:'save',user:'a',settingsOnly:true,deleteNotification:'recent',value:structuredClone(staleSave)},school);
+  await worker.dispatch({type:'save',user:'a',value:staleSave},school);
+  const afterDelete=await worker.dispatch({type:'load',user:'a'},school);
+  assert.deepEqual(Array.from(afterDelete.model.content_notifications,n=>n.id),['legacy'],'A stale save cannot restore a deleted notice');
+  assert.equal(afterDelete.settings.acknowledged_notifications.length,0);
+  assert.equal(afterDelete.settings.deleted_notifications.recent,now-1000);
 
   const context=vm.createContext({URL,URLSearchParams,performance,crypto:webcrypto,structuredClone,AbortController,setTimeout,clearTimeout,WB_CONFIG:{version:'test'}});
   vm.runInContext(fs.readFileSync('extension/core.js','utf8'),context);
@@ -102,6 +109,8 @@ async function main() {
   assert(core.pruneNotifications(boundary,now));
   assert.deepEqual(Array.from(boundary.model.content_notifications,n=>n.id),['exact']);
   assert(!core.pruneNotifications(boundary,now));
+  assert(core.pruneNotifications(afterDelete,now+week));
+  assert.equal(Object.keys(afterDelete.settings.deleted_notifications).length,0);
   const notificationRecord=(id,name=id)=>({verified:true,revision:['2026-12-01','',false],nodes:[{id:'math:'+id,source_id:id,course_id:'math',kind:'link',name,url:origin+'/'+id,description:'Instructions',description_html:'<p>Instructions</p>'}]});
   const notificationModel={courses:[{id:'math',name:'Math',ink:'#123456'}],nodes:[],deadlines:[],grades:[],cache:{math:{complete:true,records:{a:notificationRecord('a'),b:notificationRecord('b')}}}};
   const baseline=core.contentSnapshot(notificationModel,origin);
@@ -182,6 +191,16 @@ async function main() {
   assert.deepEqual(Array.from(reloadEngine.state().content_notifications,n=>n.id),[reversal.id]);
   assert.equal(reloadEngine.settings.acknowledged_notifications.length,0);
   await assert.rejects(reloadEngine.action('/api/notification',{id:latest.id}));
+  await assert.rejects(reloadEngine.action('/api/settings',{delete_notification:'unknown'}));
+  await assert.rejects(reloadEngine.action('/api/settings',{delete_notification:[reversal.id]}));
+  reloadEngine.remote=async message=>structuredClone(await worker.dispatch(structuredClone(message),school));
+  await reloadEngine.save();
+  const deleted=await reloadEngine.action('/api/settings',{delete_notification:reversal.id});
+  assert.equal(deleted.content_notifications.length,0);
+  await assert.rejects(reloadEngine.action('/api/notification',{id:reversal.id}));
+  reloadEngine.model.cache.math.records.a.nodes[0].name='An edit after deletion';
+  assert.equal(reloadEngine.state().content_notifications.length,1,'A new edit still notifies after deletion');
+  console.log('Individual notification deletion, stale tabs, cleanup and later changes passed.');
   console.log('Notification expiration: seven-day boundary, old timestamps, saved details and read state passed.');
   const sample=new Engine(origin,async()=>({}));
   context.document={cookie:''};context.TextDecoder=TextDecoder;

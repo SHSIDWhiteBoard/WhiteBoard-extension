@@ -522,6 +522,28 @@ def main():
             log.locator('dl').wait_for()
             assert 'Old example' in log.inner_text() and 'New example' in log.inner_text()
             ui.locator('#notification-details button').click()
+            assert ui.locator('[data-notification-delete]').count()==8
+            edited.locator('[data-notification-delete]').click()
+            edited.wait_for(state='detached')
+            assert ui.locator('.notification-row').count()==7
+            assert ui.locator('#home-notifications .notification-dot').is_visible()
+            ui.locator('.notification-row:not(.notification-read) [data-notification-delete]').click()
+            ui.locator('#home-notifications .notification-dot').wait_for(state='hidden')
+            assert not ui.locator('nav [data-go="/home"] .notification-dot').is_visible()
+            ui.locator('.notification-read [data-notification-delete]').first.click()
+            frame().wait_for_function('()=>state.content_notifications.length===5')
+            # Age one saved notification without changing the course or the system clock.
+            ctx.service_workers[0].evaluate("""async()=>{
+                const key=keyFor('user-a'),saved=await record('get',key);
+                if(saved.model.content_notifications.length!==5)throw Error('Unexpected saved notification count');
+                saved.model.content_notifications[0].detected=Date.now()-8*86400000;
+                await record('put',key,saved);
+            }""")
+            page.reload();ui.locator('#shell').wait_for();finished()
+            assert ui.locator('.notification-row').count()==4
+            assert ui.locator('.notification-read').count()==4
+            assert frame().evaluate('state.content_nodes.some(n=>n.name==="New reading")')
+            print('Deleting read and unread notifications, last unread dot, expiration and reload persistence passed.',flush=True)
             print('Notification paths, description and text file diffs, escape/close, unread state and reload persistence passed.',flush=True)
             print('Notification dots, individual acknowledgment, filtered acknowledge-all, explicit read state and persistence passed.',flush=True)
             print('Home notifications: first-load silence, additions, edits, confirmed removals, strict filters, links and reload baseline passed.',flush=True)

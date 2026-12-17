@@ -290,6 +290,13 @@ function onClick(event) {
   const source = controlOf(event);
   const details = source?.closest('[data-notification-details]');
   if (details) { showNotificationDetails(details.dataset.notificationDetails); return; }
+  const removeNotice = source?.closest('[data-notification-delete]');
+  if (removeNotice) {
+    removeNotice.disabled = true;
+    persistSettings({delete_notification:removeNotice.dataset.notificationDelete}).then(render)
+      .catch(error => { removeNotice.disabled = false; showError(error); });
+    return;
+  }
   const acknowledge = source?.closest('[data-notification-ack]');
   if (acknowledge || source?.closest('#acknowledge-all')) {
     const ids = acknowledge ? [acknowledge.dataset.notificationAck] : visibleNotifications().filter(item => !item.acknowledged).map(item => item.id);
@@ -1427,7 +1434,8 @@ function homeNotifications() {
     return `<li class="notification-row${item.acknowledged ? ' notification-read' : ''}"><span class="notification-kind notification-${labels[item.change] ? item.change : 'updated'}">${label}</span>
       <div>${name}<div class="muted">${escapeHtml(item.course)}</div><div class="notification-summary">${escapeHtml(item.summary || 'Earlier change · limited details')}</div></div>
       <span class="notification-actions"><button class="outline-btn notification-ack" type="button" data-notification-ack="${escapeAttr(item.id)}" aria-label="${item.acknowledged ? 'Acknowledged' : 'Acknowledge'}: ${escapeAttr(item.title)}" ${item.acknowledged ? 'disabled' : ''}>${item.acknowledged ? 'Acknowledged' : 'Acknowledge'}</button>
-      <button class="outline-btn" type="button" data-notification-details="${escapeAttr(item.id)}" aria-label="See details for ${escapeAttr(item.title)}">See details</button></span></li>`;
+      <button class="outline-btn" type="button" data-notification-details="${escapeAttr(item.id)}" aria-label="See details for ${escapeAttr(item.title)}">See details</button>
+      <button class="outline-btn notification-delete" type="button" data-notification-delete="${escapeAttr(item.id)}" aria-label="Delete notification for ${escapeAttr(item.title)}">Delete</button></span></li>`;
   }).join('');
   return `<section class="home-notifications" aria-labelledby="home-notifications"><div class="notification-heading"><h3 id="home-notifications">Notifications ${notificationDot()}</h3><button class="outline-btn" type="button" id="acknowledge-all" ${changes.some(item => !item.acknowledged) ? '' : 'disabled'}>Acknowledge all</button></div><p class="muted">Notifications are automatically deleted after 7 days, even if unread.</p>${rows ? `<ul class="notification-list">${rows}</ul>` : '<p class="empty">No content changes in your selected courses.</p>'}</section>`;
 }

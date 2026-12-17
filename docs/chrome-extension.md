@@ -61,8 +61,11 @@ deletes notices and their saved comparisons once they are more than seven days
 old, including unread notices and those hidden by filters. The week starts when
 WhiteBoard detects the change. For older notices without a detection time,
 WhiteBoard uses the account's last saved time. Cleanup runs when WhiteBoard
-opens and during use. Later edits produce new unread notices. Each notice summarizes the
-change. **See details** shows the paths before and after the change, along with
+opens and during use. **Delete** removes one notice and its saved comparison
+immediately. The Blackboard item stays intact. WhiteBoard keeps the notice ID
+and detection time until normal expiry to prevent other tabs from restoring it.
+Later edits produce new unread notices. Each notice summarizes the change.
+**See details** shows the paths before and after the change, along with
 the saved text. Green lines were added, red lines were removed and unshaded
 lines stayed the same. Viewing details leaves the notice unread. Earlier
 notifications may have only one saved version or a folder ID.

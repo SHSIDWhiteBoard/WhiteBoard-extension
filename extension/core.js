@@ -190,16 +190,20 @@ globalThis.WBCore = (()=>{
   const notificationLifetime=7*24*60*60*1000;
   function pruneNotifications({model,settings,updated},now=Date.now()){
     const feed=model?.content_notifications;
-    if(!feed)return false;
     const cutoff=now-notificationLifetime;
     let changed=false;
+    const deleted=settings?.deleted_notifications||{};
+    for(const [id,detected] of Object.entries(deleted)){
+      if(detected<cutoff){delete deleted[id];changed=true;}
+    }
+    if(!feed)return changed;
     const kept=feed.filter(notice=>{
       // Stamp older, undated notices once, before another save moves updated.
       if(!Number.isFinite(notice.detected)){
         notice.detected=updated||now;
         changed=true;
       }
-      return notice.detected>=cutoff;
+      return notice.detected>=cutoff&&!Object.hasOwn(deleted,notice.id);
     });
     if(kept.length!==feed.length){model.content_notifications=kept;changed=true;}
     if(settings?.acknowledged_notifications?.length){

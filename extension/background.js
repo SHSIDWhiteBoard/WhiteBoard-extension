@@ -87,12 +87,21 @@ async function dispatch(message,sender) {
       // Read state is monotonic: a stale tab or an in-flight crawl must not
       // undo an explicit acknowledgment made elsewhere in this account.
       const acknowledged=[...new Set([...(previous?.settings?.acknowledged_notifications||[]),...(next.settings?.acknowledged_notifications||[])])];
+      // Keep only the ID and original detection time until normal expiry so
+      // an older crawl cannot restore a deleted notice or its comparison.
+      const deleted={...previous?.settings?.deleted_notifications};
+      if(message.deleteNotification){
+        const notice=next.model.content_notifications?.find(n=>n.id===message.deleteNotification);
+        if(!notice)throw Error('Unknown notification.');
+        deleted[notice.id]=notice.detected;
+      }
       // A preference edit in a second tab must not replace the owner's crawl.
       if(message.settingsOnly&&previous){next.model=previous.model;}
       if(previous&&(previous.settingsUpdated||0)>(next.settingsUpdated||0)){
         next.settings=previous.settings;next.settingsUpdated=previous.settingsUpdated;
       }
       next.settings||={};next.settings.acknowledged_notifications=acknowledged;
+      next.settings.deleted_notifications=deleted;
       WBCore.pruneNotifications(next);
       await record('put',key,next);
       return {settings:next.settings,settingsUpdated:next.settingsUpdated||0};
