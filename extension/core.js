@@ -224,7 +224,7 @@ globalThis.WBCore = (()=>{
       const [revision,nodes]=JSON.parse(signature);
       const node=nodes.find(n=>n.name===notice.title)||nodes[0];
       const parent=node.parent?.slice(notice.course_id.length+1)||revision?.[1];
-      return {legacy:true,path:[notice.course,parent?'Folder ID '+parent:'',notice.title].filter(Boolean),
+      return {legacy:true,folder_ids:parent?[notice.course_id+':'+parent]:[],path:[notice.course,parent?'Folder ID '+parent:'',notice.title].filter(Boolean),
         description:node.description||'',modified:stamp(revision?.[0])};
     }catch{return null;}
   }
@@ -240,16 +240,17 @@ globalThis.WBCore = (()=>{
   // Resolve names in each version separately so a move or deletion cannot
   // replace the old path with today's directory names.
   function directory(course,cache,node){
-    const parts=[],seen=new Set([node.id]);
+    const parts=[],folder_ids=[],seen=new Set([node.id]);
     let parent=node.parent_id;
     while(parent&&!seen.has(parent)){
       seen.add(parent);
       const id=parent.slice(course.id.length+1);
       const folder=cache?.records?.[id]?.nodes?.find(n=>n.id===parent);
+      folder_ids.unshift(parent);
       parts.unshift(folder?.name||'Folder '+id);
       parent=folder?.parent_id;
     }
-    return [course.name,...parts,node.name];
+    return {path:[course.name,...parts,node.name],folder_ids};
   }
   // Ignore local metadata (size probes, completion flags and missing counts).
   function contentSnapshot(model,origin){
@@ -267,7 +268,7 @@ globalThis.WBCore = (()=>{
         normalized.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
         const body=record.fileDescription||primary;
         const url=primary.kind==='assignment'?launch(origin,primary.course_id,primary.source_id,primary.handler,primary.url):primary.url;
-        const version={path:directory(course,cache,primary),kind:primary.kind,modified:stamp(record.revision?.[0]),due:primary.due||0,
+        const version={...directory(course,cache,primary),kind:primary.kind,modified:stamp(record.revision?.[0]),due:primary.due||0,
           description:body.description||'',files:record.textFiles||[],fileKeys:nodes.filter(n=>n.kind==='file').map(fileKey),
           resources:nodes.filter(n=>n!==primary&&!n.folder_link).map(n=>n.name).sort()};
         records[id]={id:course.id+':'+id,course_id:course.id,title:primary.name,url,version,

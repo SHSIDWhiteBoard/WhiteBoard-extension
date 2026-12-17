@@ -478,7 +478,7 @@ summary { cursor:pointer; padding:8px 0; font-weight:600; }
 .notification-row:last-child { border-bottom:0; }
 .notification-row > div { flex:1; min-width:0; overflow-wrap:anywhere; }
 .notification-summary { font-size:13px; margin-top:4px; }
-.notification-actions { display:flex; gap:8px; align-items:center; }
+.notification-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; align-items:center; }
 .notification-actions button { font-size:12px; padding:6px 9px; }
 .notification-delete { color:#be123c; }
 .notification-delete:hover { background:#fff1f2; border-color:#fda4af; }
@@ -500,9 +500,9 @@ summary { cursor:pointer; padding:8px 0; font-weight:600; }
 .diff-added { background:#dcfce7; color:#14532d; }
 .diff-removed { background:#fee2e2; color:#881337; }
 .diff-line span:nth-child(3) { font-weight:700; color:inherit; }
-@media (max-width:850px) {
+@media (max-width:1050px) {
   .notification-row { flex-wrap:wrap; gap:8px; }
-  .notification-actions { margin-left:auto; flex-wrap:wrap; justify-content:flex-end; }
+  .notification-actions { margin-left:auto; }
   .notification-row > div { min-width:min(180px,60%); }
 }
 .notification-kind { font-size:12px; font-weight:700; min-width:62px; }

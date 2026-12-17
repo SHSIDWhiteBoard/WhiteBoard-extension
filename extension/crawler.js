@@ -393,7 +393,12 @@ globalThis.WBCrawler = class {
   state(){
     const result=WBCore.presentation(this.model,this.settings,this.job,this.origin),read=new Set(this.settings.acknowledged_notifications||[]);
     result.auth_required=!!this.job.auth_required;
-    result.content_notifications=this.collectNotifications().map(({revision_key,details,...notice})=>({...notice,acknowledged:read.has(notice.id)}));
+    result.content_notifications=this.collectNotifications().map(({revision_key,details,...notice})=>{
+      const version=details?.after||details?.before||(revision_key&&WBCore.legacyNoticeDetails({...notice,revision_key}));
+      // Older comparisons saved directory names only. Keep the actual diff out of the dashboard.
+      const location=version?.folder_ids?{folder_ids:version.folder_ids}:{folder_names:version?.path?.slice(1,-1)};
+      return {...notice,...location,acknowledged:read.has(notice.id)};
+    });
     return result;
   }
   async action(path,body){

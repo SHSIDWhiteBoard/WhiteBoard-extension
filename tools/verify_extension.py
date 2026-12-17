@@ -451,6 +451,18 @@ def main():
             assert ui.locator('.notification-row').count()==2
             assert ui.locator('.notification-row .muted').all_text_contents()==['Math','Math']
             assert ui.locator('[data-notification-details]').count()==2
+            assert ui.locator('[data-notification-contents]').count()==2
+            ui.locator('#course-q').fill('unrelated course')
+            ui.locator('.notification-row').filter(has_text='Changed.pdf').locator('[data-notification-contents]').click()
+            ui.locator('#contents-root .file-row.hi .name').filter(has_text='Changed.pdf').wait_for()
+            assert frame().evaluate('contentsPath')==['course:_10_1','_10_1:_f_1']
+            assert ui.locator('#course-q').input_value()==''
+            assert frame().evaluate('document.activeElement.closest(".file-row").dataset.rowId').startswith('_10_1:_p_1:attachment:')
+            ui.locator('nav [data-go="/home"]').click()
+            ui.locator('.notification-row').filter(has_text='New reading').locator('[data-notification-contents]').click()
+            ui.locator('#contents-root .file-row.hi .name').filter(has_text='New reading').wait_for()
+            assert frame().evaluate('contentsPath')==['course:_10_1']
+            ui.locator('nav [data-go="/home"]').click()
             ui.locator('.notification-row').filter(has_text='Changed.pdf').locator('[data-notification-details]').click()
             log=ui.locator('#notification-details .change-log')
             log.locator('dl').wait_for()
@@ -494,6 +506,14 @@ def main():
             ui.locator('#refresh').click();finished();assert not frame().evaluate('state.content_nodes.some(n=>n.name==="Changed.pdf")')
             assert frame().evaluate('state.content_notifications.filter(n=>n.change==="removed").length')==2
             assert ui.locator('.notification-row').filter(has_text='Removed').locator('[data-open]').count()==0
+            removed=ui.locator('.notification-row').filter(has_text='Removed').filter(has_text='Math')
+            removed.locator('[data-notification-contents]').click()
+            ui.locator('.crumb [data-crumb="1"]').wait_for()
+            assert frame().evaluate('contentsPath')==['course:_10_1','_10_1:_f_1']
+            assert 'no longer available' in ui.locator('#toast').inner_text()
+            ui.locator('nav [data-go="/home"]').click()
+            ui.locator('#home-notifications').wait_for()
+            print('Open in Contents for attachments, page links and removed items respects course IDs and unread state.',flush=True)
             page.reload();ui.locator('#shell').wait_for();finished()
             assert frame().evaluate('state.content_notifications.length')==6,'Reload retains both read and unread notices'
             assert frame().evaluate('state.content_notifications.filter(n=>n.acknowledged).length')==2

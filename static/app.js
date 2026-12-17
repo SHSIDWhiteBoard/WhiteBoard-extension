@@ -23,6 +23,7 @@ let calendarReturn = null;
 let calendarAnchor = startOfDay(new Date());
 let contentsMode = "folder";
 let contentsPath = [];
+let pendingContentsFocus = null;
 let contentsHistory = [];
 let contentsSelected = new Set();
 let contentsFolders = new Set();
@@ -288,6 +289,8 @@ function controlOf(event) {
 
 function onClick(event) {
   const source = controlOf(event);
+  const contents = source?.closest('[data-notification-contents]');
+  if (contents) { openNotificationContents(contents.dataset.notificationContents); return; }
   const details = source?.closest('[data-notification-details]');
   if (details) { showNotificationDetails(details.dataset.notificationDetails); return; }
   const removeNotice = source?.closest('[data-notification-delete]');
@@ -1345,6 +1348,18 @@ function paintPage() {
   });
   const banner = jobError ? `<div class="banner">${escapeHtml(jobError)}</div>` : "";
   body.innerHTML = banner + viewFor(route) + (logoutDialog ? `<div class="modal-back"><div class="modal" role="dialog" aria-modal="true"><h3>Sign out of WhiteBoard</h3><p>Your WhiteBoard school session and saved Google credentials will be removed. Your regular browser session is separate.</p><label class="row"><input id="keep-offline" type="checkbox" />Keep an offline dashboard on this computer</label><p class="muted">Anyone using this computer account can open an offline copy.</p><label class="row"><input id="keep-crawl-cache" type="checkbox" checked />Keep file index for faster next sign-in</label><p class="muted">Keeps file names, course-page content, links, and sizes locally for this school account. Used after signing in to the same account; grades and login credentials are not included. Clear both choices to remove saved dashboard and file data.</p><div class="row"><button class="text-btn" id="logout-cancel">Cancel</button><button class="fill-btn" id="logout-confirm">Sign out</button></div></div></div>` : "");
+  if (route === '/contents' && pendingContentsFocus !== null) {
+    const id = pendingContentsFocus;
+    pendingContentsFocus = null;
+    const row = id && body.querySelector(`.file-row[data-row-id="${CSS.escape(id)}"]`);
+    const target = row ? row.querySelector('.name') : body.querySelector(`.crumb [data-crumb="${contentsPath.length - 1}"]`);
+    if (row) row.classList.add('hi');
+    if (target) {
+      target.tabIndex = 0;
+      target.focus({preventScroll:true});
+      target.scrollIntoView({block:'center',inline:'nearest'});
+    } else body.scrollTop = 0;
+  }
   animateMeters();
 }
 
@@ -1434,6 +1449,7 @@ function homeNotifications() {
     return `<li class="notification-row${item.acknowledged ? ' notification-read' : ''}"><span class="notification-kind notification-${labels[item.change] ? item.change : 'updated'}">${label}</span>
       <div>${name}<div class="muted">${escapeHtml(item.course)}</div><div class="notification-summary">${escapeHtml(item.summary || 'Earlier change · limited details')}</div></div>
       <span class="notification-actions"><button class="outline-btn notification-ack" type="button" data-notification-ack="${escapeAttr(item.id)}" aria-label="${item.acknowledged ? 'Acknowledged' : 'Acknowledge'}: ${escapeAttr(item.title)}" ${item.acknowledged ? 'disabled' : ''}>${item.acknowledged ? 'Acknowledged' : 'Acknowledge'}</button>
+      <button class="outline-btn" type="button" data-notification-contents="${escapeAttr(item.id)}" aria-label="Open in Contents for ${escapeAttr(item.title)}">Open in Contents</button>
       <button class="outline-btn" type="button" data-notification-details="${escapeAttr(item.id)}" aria-label="See details for ${escapeAttr(item.title)}">See details</button>
       <button class="outline-btn notification-delete" type="button" data-notification-delete="${escapeAttr(item.id)}" aria-label="Delete notification for ${escapeAttr(item.title)}">Delete</button></span></li>`;
   }).join('');
@@ -2427,15 +2443,54 @@ function contentsResults(hits, key, emptyMessage) {
   return `${pager(key, items.length, page, size)}${fileHeader(true)}${rows}`;
 }
 
+function openNotificationContents(id) {
+  const notice = visibleNotifications().find(n => n.id === id);
+  if (!notice) return;
+  const {byId,byCourse,byParent} = ensureContentIndex();
+  const course = notice.course_id;
+  // File records may be represented only by their attachments in Contents.
+  let node = notice.change === 'removed' ? null : byId.get(notice.item_id);
+  if (!node && notice.change !== 'removed') {
+    const candidates = (byCourse.get(course) || []).filter(n => course + ':' + n.source_id === notice.item_id);
+    node = candidates.find(n => n.url === notice.url) || candidates.find(n => n.name === notice.title) || candidates[0];
+  }
+  let destination = node;
+  if (!node) {
+    // Walk back to the nearest surviving folder. Never guess among duplicate names.
+    destination = notice.folder_ids?.map(key => byId.get(key)).findLast(n => n?.kind === 'folder' && n.course_id === course);
+    for (const name of notice.folder_names || []) {
+      const siblings = byParent.get(course + '\n' + (destination?.id || '')) || [];
+      const matches = siblings.filter(n => n.kind === 'folder' && n.name === name);
+      if (matches.length !== 1) break;
+      destination = matches[0];
+    }
+    showToast('This item is no longer available. Showing the nearest saved folder or course.');
+  }
+  if (query.courses && !shownCourses().some(c => c.id === course)) {
+    query.courses = '';
+    document.getElementById('course-q').value = '';
+  }
+  setContentsLocation(destination?.id || 'course:' + course);
+  pendingContentsFocus = node && node.kind !== 'folder' ? node.id : '';
+  go('/contents');
+}
+
 function revealContent(key) {
+  setContentsLocation(key);
+  paintPage();
+}
+
+function setContentsLocation(key) {
   rememberContentsLocation();
+  clearTimeout(searchTimer);
   contentsOnlySelected = false;
+  contentsSearchHere = false;
   query.contents = "";
-  const nodes = state.content_nodes || [];
+  const {byId} = ensureContentIndex();
+  const node = byId.get(key);
   if (key.startsWith("course:")) {
     contentsPath = [key];
   } else {
-    const node = nodes.find((item) => item.id === key);
     if (!node) return;
     const chain = [];
     let cursor = node.kind === "folder" ? node.id : (node.parent_id || "");
@@ -2443,7 +2498,7 @@ function revealContent(key) {
     while (cursor && !seen.has(cursor)) {
       seen.add(cursor);
       chain.unshift(cursor);
-      const folder = nodes.find((item) => item.id === cursor);
+      const folder = byId.get(cursor);
       cursor = folder ? (folder.parent_id || "") : "";
     }
     contentsPath = [`course:${node.course_id}`, ...chain];
@@ -2451,7 +2506,11 @@ function revealContent(key) {
   if (contentsMode === 'columns') {
     millerColumns(contentsPath).forEach(([parentKey]) => { delete pages[`contents-col:${parentKey || 'root'}`]; });
   }
-  paintPage();
+  if (node && node.kind !== 'folder') {
+    const index = contentChildren(null,node.course_id,node.parent_id).findIndex(n => n.id === key);
+    const prefix = contentsMode === 'columns' ? 'contents-col:' : 'contents-folder:';
+    pages[prefix + contentsPath.at(-1)] = Math.floor(index / CONTENTS_PAGE_SIZE);
+  }
 }
 
 function folderView(courses, nodes) {

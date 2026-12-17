@@ -69,3 +69,35 @@ assert(run('columnsView(state.courses,state.content_nodes)').includes('101–200
 html=run(`paged('example',[1,2,3,4,5,6,7,8,9,10,11],n=>'<article>'+n+'</article>')`);
 assert(html.indexOf('class="pager"')<html.indexOf('<article>'));
 console.log('Contents pagination: 100-row limits, legacy Tree fallback, available list modes, final pages, colon keys, Previous/Next and top controls passed.');
+
+run(`
+route='/home';query.contents='old search';contentsOnlySelected=true;
+state.content_notifications=[
+  {id:'late',course_id:'c',item_id:'file-200',change:'updated'},
+  {id:'folder-notice',course_id:'c',item_id:'folder',change:'added'},
+  {id:'gone',course_id:'c',item_id:'c:gone',change:'removed',folder_ids:['folder','missing']},
+  {id:'legacy',course_id:'c',item_id:'c:gone',change:'removed',folder_names:['Folder','Missing']}
+];
+showToast=()=>{};
+`);
+for(const mode of ['folder','columns']){
+  run(`contentsMode='${mode}';contentsSort.dir=1;openNotificationContents('late')`);
+  assert.equal(c.location.hash,'/contents');
+  assert.equal(run('contentsPath.join("/")'),'course:c/folder');
+  assert.equal(run('pendingContentsFocus'),'file-200');
+  assert(run('contentsBody()').includes('data-row-id="file-200"'));
+  assert.equal(run('contentsSelected.size'),0);
+  run('contentsBack()');
+  assert(run("query.contents==='old search' && contentsOnlySelected"));
+  run("contentsSort.dir=-1;openNotificationContents('late')");
+  assert(run('contentsBody()').includes('data-row-id="file-200"'),'The target follows the current sort order');
+  run('contentsBack()');
+}
+for(const id of ['folder-notice','gone','legacy']){
+  run(`openNotificationContents('${id}')`);
+  assert.equal(run('contentsPath.join("/")'),'course:c/folder');
+  assert.equal(run('pendingContentsFocus'),'');
+}
+run("state.content_nodes=[...state.content_nodes,{id:'other',course_id:'c',kind:'folder',name:'Folder'}];openNotificationContents('legacy')");
+assert.equal(run('contentsPath.join("/")'),'course:c','Ambiguous legacy folder names fall back to the course');
+console.log('Notification navigation: folders, deleted items, history and sorted file pages in both views passed.');

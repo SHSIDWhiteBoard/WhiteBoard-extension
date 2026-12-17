@@ -131,6 +131,8 @@ assert(notifications.includes('notification-dot')&&!notifications.includes('Noti
 assert(notifications.includes('Updated &lt;script&gt;')&&!notifications.includes('<script>'));
 assert(notifications.includes('Math &lt;1&gt;'));
 assert.equal((notifications.match(/data-open=/g)||[]).length,1);
+assert.equal((notifications.match(/data-notification-contents=/g)||[]).length,2);
+assert(notifications.includes('data-notification-contents="b"'),'Removed items also have Open in Contents');
 vm.runInContext("state.custom_filters[0].course_ids=[]",c);
 assert(!vm.runInContext('homeNotifications()',c).includes('notification-row'));
 vm.runInContext("state.active_custom_filter=''",c);
@@ -142,6 +144,7 @@ vm.runInContext('state.content_notifications.forEach(n=>n.acknowledged=true)',c)
 assert(vm.runInContext('notificationDot()',c).includes('hidden'));
 notifications=vm.runInContext('homeNotifications()',c);
 assert(notifications.includes('notification-read')&&notifications.includes('Acknowledged</button>'));
+assert.equal((notifications.match(/>Open in Contents<\/button>/g)||[]).length,2);
 assert(notifications.includes('Updated &lt;script&gt;')&&notifications.includes('Removed worksheet'));
 assert(notifications.includes('id="acknowledge-all" disabled'));
 vm.runInContext("state.content_notifications=[];state.inactivity='all'",c);

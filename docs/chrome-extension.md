@@ -65,6 +65,9 @@ opens and during use. **Delete** removes one notice and its saved comparison
 immediately. The Blackboard item stays intact. WhiteBoard keeps the notice ID
 and detection time until normal expiry to prevent other tabs from restoring it.
 Later edits produce new unread notices. Each notice summarizes the change.
+**Open in Contents** opens a folder or highlights the item in its current
+folder without marking the notice as read. If the item is gone, WhiteBoard
+opens the closest saved folder it can find or the course root.
 **See details** shows the paths before and after the change, along with
 the saved text. Green lines were added, red lines were removed and unshaded
 lines stayed the same. Viewing details leaves the notice unread. Earlier
