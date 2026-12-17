@@ -27,7 +27,7 @@ contentsView=function(){
   const container=document.createElement('div');container.innerHTML=desktopContentsView();
   container.querySelector('#contents-download')?.remove();
   const intro=container.querySelector('h2 + p');
-  if(intro)intro.textContent='Double-click a file or use Open to view it in Blackboard. Use your browser to save it. Folder ZIP downloads are available in the desktop app.';
+  if(intro)intro.textContent='Click a folder name to browse it here. Use the open icon beside a course, folder or file to open it in a new tab.';
   return container.innerHTML;
 };
 const desktopSelectionSummary=contentsSelectionSummary;

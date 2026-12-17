@@ -232,7 +232,9 @@ globalThis.WBCore = (()=>{
     return changes.sort((a,b)=>a.course.localeCompare(b.course)||a.title.localeCompare(b.title)||a.id.localeCompare(b.id));
   }
   function presentation(model,settings,job,origin){
-    const now=Date.now()/1000,courses=(model.courses||[]).map(c=>({...c,ink:settings.course_colors?.[c.id]||c.ink,fill:(settings.course_colors?.[c.id]||c.ink)+'15',custom:!!settings.course_colors?.[c.id]}));
+    const now=Date.now()/1000,courses=(model.courses||[]).map(c=>({...c,
+      url:origin+'/webapps/blackboard/execute/launcher?'+new URLSearchParams({type:'Course',id:c.id}),
+      ink:settings.course_colors?.[c.id]||c.ink,fill:(settings.course_colors?.[c.id]||c.ink)+'15',custom:!!settings.course_colors?.[c.id]}));
     const byId=new Map(courses.map(c=>[c.id,c])),marked=new Set(settings.marked||[]),ignored=new Set(settings.ignored||[]);
     const palette={overdue:'#9f1239',today:'#ea580c',soon:'#eab308',week:'#22c55e',later:'#2563eb',...settings.deadline_colors};
     const decorate=row=>{

@@ -386,6 +386,9 @@ input[type="password"], input[type="text"], textarea {
 }
 .crumb { display: flex; align-items: center; gap: 0; flex-wrap: wrap; }
 .crumb button { background: transparent; border: 0; color: var(--accent); padding: 4px 6px; }
+.crumb .contents-native { margin-left:auto; padding:6px 10px; border:1px solid var(--border); background:var(--card); font-weight:600; }
+.file-row .contents-native { padding:5px; justify-content:center; color:var(--accent); }
+.contents-native:hover { background:#eff6ff; }
 .banner {
   background: #fef2f2; color: #991b1b; border: 1px solid #fecaca;
   border-radius: 8px; padding: 12px; margin: 10px 0;

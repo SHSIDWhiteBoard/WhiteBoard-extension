@@ -2226,6 +2226,7 @@ function contentsSearchView(courses, nodes, needle) {
     .map((course) => ({
       key: `course:${course.id}`,
       name: course.name,
+      url: course.url,
       course: course.name,
       course_id: course.id,
       kind: "folder",
@@ -2263,9 +2264,7 @@ function contentsResults(hits, key, emptyMessage) {
       ? `<label data-select="${escapeAttr(item.node.id)}"><input type="checkbox" aria-label="Select ${escapeAttr(item.name)}" ${selected ? "checked" : ""} /></label>`
       : `<span></span>`;
     const icon = item.kind === "folder" ? folderSvg(false) : fileSvg(item.node);
-    const openBtn = item.node && item.node.kind !== "folder"
-      ? `<button class="text-btn" data-open="${escapeAttr(item.node.url)}" data-title="${escapeAttr(item.node.name)}">${openSvg()}</button>`
-      : `<span></span>`;
+    const openBtn = contentsOpenButton(item.node || item);
     const extRaw = item.node && item.node.kind !== "folder"
       ? String(item.node.extension || "").replace(/^\./, "")
       : "";
@@ -2356,6 +2355,7 @@ function explorerItems(courses, nodes, parentKey) {
     return courses.map((course) => ({
       key: `course:${course.id}`,
       name: course.name,
+      url: course.url,
       isFolder: true,
       isCourse: true,
       node: null,
@@ -2379,6 +2379,14 @@ function nodeToItem(node) {
   };
 }
 
+function contentsOpenButton(item, current = false) {
+  if (!item?.url) return current ? '' : '<span></span>';
+  const native = item.url.startsWith(state.base_url + '/');
+  const label = native ? 'Open in Blackboard' : 'Open link';
+  const title = escapeAttr(`${label}: ${item.name}`);
+  return `<button type="button" class="text-btn with-icon contents-native" data-open="${escapeAttr(item.url)}" data-title="${escapeAttr(item.name)}" title="${title}" aria-label="${title}">${openSvg()}${current ? label : ''}</button>`;
+}
+
 function explorerRow(item, parentKey, showMeta, highlighted) {
   const selected = item.node && (item.isFolder ? folderSelected(item.node) : contentsSelected.has(item.node.id));
   const cls = [highlighted ? "hi" : "", selected ? "selected" : ""].filter(Boolean).join(" ");
@@ -2391,9 +2399,7 @@ function explorerRow(item, parentKey, showMeta, highlighted) {
     ? `<span class="muted" title="${escapeAttr(item.node ? item.node.size_title || "" : "")}">${item.isFolder ? "—" : escapeHtml(item.node ? item.node.size_label : "—")}</span>
        <span class="muted">${item.node ? escapeHtml(item.node.date) : "—"}</span>`
     : "";
-  const openBtn = item.node && !item.isFolder
-    ? `<button class="text-btn" data-open="${escapeAttr(item.node.url)}">${openSvg()}</button>`
-    : `<span></span>`;
+  const openBtn = contentsOpenButton(item.node || item);
   return `<div class="file-row ${cls}" ${item.node ? `data-row-id="${escapeAttr(item.node.id)}"` : ""}>
     <span></span>${check}<span ${open}>${icon}</span>
     <${item.isFolder ? 'button type="button"' : 'span'} class="name ${item.isFolder ? "folder folder-link" : ""}" ${open}>${escapeHtml(item.name)}${item.node && item.node.type_label ? `<span class="content-type-label">${escapeHtml(item.node.type_label)}</span>` : ""}</${item.isFolder ? 'button' : 'span'}>
@@ -2412,12 +2418,15 @@ function fileHeader(search = false) {
 
 function breadcrumb(courses, nodes) {
   const crumbs = [`<button data-crumb="-1">Courses</button>`];
+  const key = contentsPath.at(-1);
+  const current = key?.startsWith('course:') ? courses.find(course => course.id === key.slice(7)) : nodes.find(node => node.id === key);
   contentsPath.forEach((key, index) => {
     crumbs.push(`<span class="muted">/</span><button data-crumb="${index}">${escapeHtml(pathLabel(courses, nodes, key))}</button>`);
   });
   return `<div class="crumb">
     <button class="outline-btn with-icon" id="contents-up" type="button" aria-label="Up one folder" title="Up one folder" ${contentsPath.length ? "" : "disabled"}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 15 7-7 7 7" /></svg></button>
     ${crumbs.join("")}
+    ${contentsOpenButton(current, true)}
   </div>`;
 }
 

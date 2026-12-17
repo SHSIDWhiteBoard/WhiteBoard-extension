@@ -177,17 +177,39 @@ def main():
             assert ui.locator('[data-contents-mode="tree"]').count()==0
             assert ui.locator('[data-contents-mode="folder"]').get_attribute('aria-pressed')=='true'
             assert frame().evaluate('state.contents_view_mode')=='folder'
+            def check_native_page(button,path,params):
+                previous_path=frame().evaluate('contentsPath.slice()')
+                with ctx.expect_page() as opened:button.click()
+                native=opened.value
+                native.wait_for_url(ORIGIN+path+'?*')
+                native.locator('#native-submit').wait_for()
+                assert parse_qs(urlsplit(native.url).query)==params
+                assert not native.locator('#whiteboard-extension-root iframe').count()
+                native.close();page.bring_to_front()
+                assert frame().evaluate('contentsPath')==previous_path
+            course_params={'type':['Course'],'id':['_10_1']}
+            folder_params={'course_id':['_10_1'],'content_id':['_f_1'],'mode':['reset']}
+            check_native_page(ui.get_by_role('button',name='Open in Blackboard: Math',exact=True),'/webapps/blackboard/execute/launcher',course_params)
+            ui.locator('#contents-search').fill('Exercises')
+            folder_hit=ui.locator('.file-row[data-row-id="_10_1:_f_1"]')
+            check_native_page(folder_hit.locator('.contents-native'),'/webapps/blackboard/content/listContent.jsp',folder_params)
             ui.locator('#contents-search').fill('Study guide')
             ui.locator('.file-row .path').filter(has_text='Math / Exercises').wait_for()
             assert ui.locator('.file-row').count()==2
             ui.locator('#contents-search-clear').click()
             ui.locator('button[data-contents-open="course:_10_1"]').click()
+            assert ui.locator('.crumb .contents-native').inner_text()=='Open in Blackboard'
+            assert ui.locator('.crumb .contents-native').get_attribute('data-open')==ORIGIN+'/webapps/blackboard/execute/launcher?type=Course&id=_10_1'
             ui.locator('button[data-contents-open="_10_1:_f_1"]').click()
+            check_native_page(ui.locator('.crumb .contents-native'),'/webapps/blackboard/content/listContent.jsp',folder_params)
             assert ui.locator('.file-row').count()==4
             assert ui.locator('.file-row').filter(has_text='Reading list').count()==1
             print('Folder description links, detail fallback, file sizes, search and folder placement passed.',flush=True)
             ui.locator('[data-contents-mode="columns"]').click()
             ui.locator('.columns').wait_for()
+            assert ui.locator('.columns [data-row-id="_10_1:_f_1"] .contents-native').get_attribute('data-open')==ui.locator('.crumb .contents-native').get_attribute('data-open')
+            page.screenshot(path=str(ROOT/'build/contents-native.png'))
+            print('Native course and folder pages open from Contents rows, search and breadcrumbs without changing the current path.',flush=True)
             ui.locator('[data-contents-mode="folder"]').click()
             print('Contents has Folder and Columns only; legacy Tree preferences fall back to Folder.',flush=True)
             ui.locator('nav [data-go="/grades"]').click()
