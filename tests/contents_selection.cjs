@@ -1,5 +1,6 @@
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
 const c = vm.createContext({window:{}, document:{}, location:{hash:''}, console, setTimeout, clearTimeout, Date});
+for (const script of ['search-synonyms','contents-search']) vm.runInContext(fs.readFileSync('static/'+script+'.js','utf8'),c);
 vm.runInContext(fs.readFileSync('static/app.js', 'utf8').replace(/boot\(\);/, ''), c);
 const run = code => vm.runInContext(code, c);
 run(`
@@ -32,7 +33,7 @@ for (const [key, ascending] of [
 }
 run(`query.contents='pdf';contentsCourseMode='include';contentsCourseIds=new Set(['a']);`);
 html = run('contentsBody()');
-assert(html.includes('Zebra.pdf') && !html.includes('Apple.docx'));
+assert(html.includes('Zebra.<mark>pdf</mark>') && !html.includes('Apple.docx'));
 assert(!run('contentsSearchControls()').includes('Only this folder'));
 run(`contentsCourseIds=new Set(['z'])`);
 assert(run('contentsBody()').includes('No selected items match'));

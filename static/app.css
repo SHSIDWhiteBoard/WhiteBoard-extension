@@ -452,6 +452,9 @@ summary { cursor:pointer; padding:8px 0; font-weight:600; }
 .search-course-options { max-height:190px; overflow:auto; display:grid; gap:6px; margin:8px 0; }
 .search-course-options label { display:flex; align-items:flex-start; gap:6px; font-size:12px; }
 .file-header [data-sort="course"] { margin-left:8px; }
+.contents-results-bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin:12px 0; color:var(--muted); font-size:13px; }
+.contents-results-bar select { margin-left:4px; padding:6px 9px; color:var(--text); font-weight:600; }
+.file-row mark { background:#fef3b5; color:inherit; border-radius:3px; }
 
 .color-plane { display:block; position:relative; width:100%; height:180px; border:1px solid var(--border); border-radius:8px; touch-action:none; cursor:crosshair; background:linear-gradient(to top,#000,transparent),linear-gradient(to right,#fff,transparent),hsl(var(--picker-hue) 100% 50%); margin:10px 0; }
 #color-cursor { position:absolute; width:12px; height:12px; border:2px solid white; box-shadow:0 0 0 1px #222; border-radius:50%; transform:translate(-50%,-50%); pointer-events:none; }

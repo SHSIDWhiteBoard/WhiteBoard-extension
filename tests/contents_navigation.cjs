@@ -1,5 +1,6 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const c=vm.createContext({window:{},document:{},location:{hash:''},console,setTimeout,clearTimeout,Date});
+for (const script of ['search-synonyms','contents-search']) vm.runInContext(fs.readFileSync('static/'+script+'.js','utf8'),c);
 vm.runInContext(fs.readFileSync('static/app.js','utf8').replace(/boot\(\);/,''),c);
 vm.runInContext(`state={courses:[{id:'c',name:'Course'}],content_nodes:[{id:'folder',course_id:'c',kind:'folder',name:'Folder'}]};paintPage=()=>{};
 contentsOpenFolder(null,'course:c');contentsOpenFolder('course:c','folder');contentsBack();`,c);

@@ -402,6 +402,22 @@ globalThis.WBCrawler = class {
     return result;
   }
   async action(path,body){
+    if(path==='/api/content/search-text'){
+      // Only transfer cached text when Contents is searched. The query stays in the UI.
+      if(this.job.auth_required)throw Error('Sign in to search saved content.');
+      const entries=[];
+      for(const course of this.model.courses){
+        for(const record of Object.values(this.model.cache[course.id]?.records||{})){
+          const files=new Map((record.textFiles||[]).map(f=>[f.key,f.text]));
+          for(const node of record.nodes||[]){
+            const text=files.get(WBCore.fileKey(node));
+            const description=record.fileDescription?.description;
+            if(text||description)entries.push([node.id,{text,description}]);
+          }
+        }
+      }
+      return entries;
+    }
     if(path==='/api/state'||path==='/api/notification'||path==='/api/session'){
       if(WBCore.pruneNotifications(this))await this.remote({type:'prune',user:this.user});
     }

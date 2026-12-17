@@ -8,7 +8,8 @@ from urllib.parse import urlsplit
 
 ROOT=Path(__file__).resolve().parents[1]
 OUTPUT_FILES=('manifest.json','config.js','background.js','core.js','crawler.js','content.js',
-              'ui/index.html','ui/app.js','ui/app.css','ui/logo.png','ui/adapter.js','ui/extension-ui.js')
+              'ui/index.html','ui/app.js','ui/app.css','ui/logo.png','ui/adapter.js','ui/extension-ui.js',
+              'ui/search-synonyms.js','ui/contents-search.js')
 
 def build(output, origin='https://shs.blackboardchina.cn'):
     parsed=urlsplit(origin)
@@ -30,7 +31,7 @@ def build(output, origin='https://shs.blackboardchina.cn'):
     (output/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     (output/'config.js').write_text('globalThis.WB_CONFIG=Object.freeze('+json.dumps({'origin':origin,'version':manifest['version']})+');\n')
     ui=output/'ui';ui.mkdir(exist_ok=True)
-    for name in ('app.css','logo.png'):shutil.copyfile(ROOT/'static'/name,ui/name)
+    for name in ('app.css','logo.png','search-synonyms.js','contents-search.js'):shutil.copyfile(ROOT/'static'/name,ui/name)
     source=(ROOT/'static/app.js').read_text(encoding='utf8')
     if source.count('boot();') != 1:raise ValueError('Shared UI boot entry changed; review extension adapter.')
     (ui/'app.js').write_text(source.replace('boot();','/* Booted by extension-ui.js. */'),encoding='utf8')

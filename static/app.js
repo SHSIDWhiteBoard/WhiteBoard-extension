@@ -29,6 +29,7 @@ let contentsSelected = new Set();
 let contentsFolders = new Set();
 let contentsAnchor = "";
 let contentsSort = { key: "name", dir: 1 };
+let searchSort = { key: "relevance", dir: -1 };
 let contentsOnlySelected = false;
 let contentsSearchHere = false;
 let contentsCourseMode = "all";
@@ -591,8 +592,9 @@ function onClick(event) {
   const sortBtn = source.closest("[data-sort]");
   if (sortBtn) {
     const key = sortBtn.dataset.sort;
-    if (contentsSort.key === key) contentsSort.dir = -contentsSort.dir;
-    else contentsSort = { key, dir: 1 };
+    const sort = query.contents.trim() ? searchSort : contentsSort;
+    sort.dir = sort.key === key ? -sort.dir : 1;
+    sort.key = key;
     pages["contents-search"] = 0;
     pages["contents-selected"] = 0;
     paintContentsRoot();
@@ -755,6 +757,7 @@ function onInput(event) {
     return;
   }
   if (event.target.id === "contents-search") {
+    if (!query.contents.trim()) searchSort = {key:'relevance',dir:-1};
     query.contents = event.target.value;
     if (!query.contents.trim()) contentsSearchHere = false;
     paintContentsSearchControls();
@@ -783,6 +786,14 @@ function onInput(event) {
 }
 
 function onChange(event) {
+  if (event.target.id === "contents-sort") {
+    const key = event.target.value;
+    searchSort = {key,dir:key === 'date' || key === 'relevance' ? -1 : 1};
+    pages['contents-search'] = pages['contents-selected'] = 0;
+    paintContentsRoot();
+    document.getElementById('contents-sort')?.focus();
+    return;
+  }
   if (event.target.id === "contents-course-mode") {
     contentsCourseMode = event.target.value;
     pages["contents-search"] = 0;
@@ -2217,7 +2228,7 @@ function contentsView() {
     </div>
     <div class="contents-search-line">
       <div class="contents-search-box">
-        <input class="search" id="contents-search" aria-label="Search course contents" placeholder="Search folder, file name, or extension" value="${escapeAttr(query.contents || "")}" />
+        <input class="search" id="contents-search" aria-label="Search course contents" autocomplete="off" spellcheck="false" placeholder="Search files, folders, courses and text · Try math IA paper" value="${escapeAttr(query.contents || "")}" />
         <button class="search-clear" id="contents-search-clear" type="button" aria-label="Clear search" title="Clear search" ${query.contents ? "" : "hidden"}>×</button>
       </div>
       <div id="contents-search-controls">${contentsSearchControls()}</div>
@@ -2326,17 +2337,6 @@ function contentsBody() {
   return hint + folderView(courses, nodes);
 }
 
-function nodeMatches(node, needle) {
-  const raw = needle.trim().toLowerCase();
-  if (!raw) return true;
-  const name = (node.name || "").toLowerCase();
-  if (name.includes(raw)) return true;
-  if (node.kind === "folder") return false;
-  const ext = String(node.extension || "").replace(/^\./, "").toLowerCase();
-  const bare = raw.replace(/^\./, "");
-  return !!ext && ext === bare;
-}
-
 function currentFolderNodes(nodes) {
   if (!contentsSearchHere) return nodes;
   const key = contentsPath[contentsPath.length - 1];
@@ -2346,7 +2346,7 @@ function currentFolderNodes(nodes) {
     return nodes.filter((node) => node.course_id === courseId);
   }
   const folder = nodes.find((node) => node.id === key);
-  if (!folder) return nodes;
+  if (!folder) return [];
   const allowed = new Set([folder.id]);
   const walk = (parentId) => {
     contentChildren(nodes, folder.course_id, parentId).forEach((node) => {
@@ -2358,7 +2358,7 @@ function currentFolderNodes(nodes) {
   return nodes.filter((node) => allowed.has(node.id));
 }
 
-function folderTrail(nodes, node) {
+function folderNames(node) {
   const index = ensureContentIndex();
   if (index.trails.has(node.id)) return index.trails.get(node.id);
   const names = [];
@@ -2371,9 +2371,33 @@ function folderTrail(nodes, node) {
     names.unshift(folder.name);
     parent = folder.parent_id || "";
   }
-  const trail = names.join(" / ");
-  index.trails.set(node.id, trail);
-  return trail;
+  index.trails.set(node.id, names);
+  return names;
+}
+
+function fileSearchHits(courses,nodes) {
+  const names = new Map(courses.map(course => [course.id,course.name]));
+  return nodes.map(node => {
+    const course = names.get(node.course_id) || node.course_id || "";
+    const folders = folderNames(node);
+    return {key:node.id, name:node.name, course, course_id:node.course_id, node, folders,
+      kind:fileTypeKey(node), path:[course,...folders].filter(Boolean).join(' / ') || 'Courses'};
+  });
+}
+
+function rankedContents(hits,needle) {
+  const index = ensureContentIndex();
+  index.search ||= new Map();
+  if (state.extension && !index.textRequest) {
+    index.textRequest = api('/api/content/search-text').then(entries => {
+      if (contentIndex !== index || needsLogin()) return;
+      index.text = new Map(entries);
+      for (const key of index.text.keys()) index.search.delete(key);
+      if (index.text.size && route === '/contents' && query.contents.trim()) paintContentsRoot();
+    }).catch(() => { index.textRequest = null; });
+  }
+  if (index.text) for (const hit of hits) Object.assign(hit,index.text.get(hit.key));
+  return WBSearch.rank(hits,needle,index.search);
 }
 
 function contentsSearchView(courses, nodes, needle) {
@@ -2381,7 +2405,6 @@ function contentsSearchView(courses, nodes, needle) {
   nodes = nodes.filter(node => searchCourseAllowed(node.course_id));
   const scoped = currentFolderNodes(nodes);
   const courseHits = contentsSearchHere ? [] : courses
-    .filter((course) => course.name.toLowerCase().includes(needle.toLowerCase()))
     .map((course) => ({
       key: `course:${course.id}`,
       name: course.name,
@@ -2392,26 +2415,18 @@ function contentsSearchView(courses, nodes, needle) {
       path: "Courses",
       node: null,
     }));
-  const fileHits = scoped.filter((node) => nodeMatches(node, needle)).map((node) => {
-    const course = courses.find((item) => item.id === node.course_id);
-    const trail = folderTrail(nodes, node);
-    const where = [course ? course.name : "", trail].filter(Boolean).join(" / ");
-    return {
-      key: node.id,
-      name: node.name,
-      course: course ? course.name : "",
-      course_id: node.course_id,
-      kind: node.kind === "folder" ? "folder" : node.kind === "assignment" ? "assignment" : (node.extension || node.kind || "file"),
-      path: where || "Courses",
-      node,
-    };
-  });
-  return contentsResults(courseHits.concat(fileHits), "contents-search", "No contents match this search and course filter.");
+  const hits = rankedContents(courseHits.concat(fileSearchHits(courses,scoped)),needle);
+  return contentsResults(hits, "contents-search", "No contents match this search and course filter.");
 }
 
 function contentsResults(hits, key, emptyMessage) {
-  const items = sortSearchHits(hits);
-  if (!items.length) return `<p class="empty">${escapeHtml(emptyMessage)}</p>`;
+  const searching = !!query.contents.trim();
+  const items = sortSearchHits(hits, searching ? searchSort : contentsSort);
+  const toolbar = searching ? `<div class="contents-results-bar">
+    <span role="status">${items.length} result${items.length === 1 ? '' : 's'}</span>
+    <label>Sort by <select id="contents-sort">${[['relevance','Relevance'],['name','Name'],['course','Course'],['date','Date uploaded'],['type','File type']].map(([value,label]) =>
+      `<option value="${value}" ${searchSort.key===value?'selected':''}>${label}</option>`).join('')}</select></label></div>` : '';
+  if (!items.length) return toolbar + `<p class="empty">${escapeHtml(emptyMessage)}</p>`;
   const size = CONTENTS_PAGE_SIZE;
   const page = Math.min(pages[key] || 0, Math.max(0, Math.ceil(items.length / size) - 1));
   pages[key] = page;
@@ -2428,19 +2443,20 @@ function contentsResults(hits, key, emptyMessage) {
       ? String(item.node.extension || "").replace(/^\./, "")
       : "";
     const showExt = extRaw && !item.name.toLowerCase().endsWith(`.${extRaw.toLowerCase()}`);
-    const ext = showExt ? `<span class="muted">.${escapeHtml(extRaw)}</span>` : "";
+    const highlight = text => item.terms ? WBSearch.highlight(text,item.terms,escapeHtml) : escapeHtml(text);
+    const ext = showExt ? `<span class="muted">.${highlight(extRaw)}</span>` : "";
     return `<div class="file-row ${selected ? "selected" : ""}" ${item.node ? `data-row-id="${escapeAttr(item.node.id)}"` : ""}>
       <span></span>${check}<span ${reveal}>${icon}</span>
       <span class="name stack ${item.kind === "folder" ? "folder" : ""}" ${reveal}>
-        ${escapeHtml(item.name)} ${ext}${item.node && item.node.type_label ? `<span class="content-type-label">${escapeHtml(item.node.type_label)}</span>` : ""}
-        <span class="path">${escapeHtml(item.path)}</span>
+        ${highlight(item.name)} ${ext}${item.node && item.node.type_label ? `<span class="content-type-label">${escapeHtml(item.node.type_label)}</span>` : ""}
+        <span class="path">${highlight(item.path)}${item.matchLabel ? ' · Matched in ' + item.matchLabel.toLowerCase() : ''}</span>
       </span>
       <span class="muted" title="${escapeAttr(item.node ? item.node.size_title || "" : "")}">${item.node && item.node.kind !== "folder" ? escapeHtml(item.node.size_label) : "—"}</span>
       <span class="muted">${item.node ? escapeHtml(item.node.date) : "—"}</span>
       ${openBtn}
     </div>`;
   }).join("");
-  return `${pager(key, items.length, page, size)}${fileHeader(true)}${rows}`;
+  return `${toolbar}${pager(key, items.length, page, size)}${fileHeader(true)}${rows}`;
 }
 
 function openNotificationContents(id) {
@@ -2610,10 +2626,11 @@ function explorerRow(item, parentKey, showMeta, highlighted) {
 }
 
 function fileHeader(search = false) {
+  const sort = search && query.contents.trim() ? searchSort : contentsSort;
   const mark = (key, label) => {
-    const active = contentsSort.key === key;
-    const arrow = active ? (contentsSort.dir > 0 ? " ↑" : " ↓") : "";
-    return `<button type="button" data-sort="${key}" aria-label="Sort by ${label}${active ? (contentsSort.dir > 0 ? ", ascending" : ", descending") : ""}">${label}${arrow}</button>`;
+    const active = sort.key === key;
+    const arrow = active ? (sort.dir > 0 ? " ↑" : " ↓") : "";
+    return `<button type="button" data-sort="${key}" aria-label="Sort by ${label}${active ? (sort.dir > 0 ? ", ascending" : ", descending") : ""}">${label}${arrow}</button>`;
   };
   return `<div class="file-header"><span></span><span></span>${mark("type", "Type")}<span>${mark("name", "Name")}${search ? mark("course", "Course") : ""}</span><span>Size</span>${mark("date", "Date uploaded")}<span></span></div>`;
 }
@@ -2657,7 +2674,7 @@ function rememberContentsLocation() {
   const location = {path:[...contentsPath], mode:contentsMode,
     focus: focusAction ? {action: focusAction, key: focused[focusAction]} : null,
     query:query.contents, onlySelected:contentsOnlySelected, here:contentsSearchHere,
-    courseMode:contentsCourseMode, courseIds:[...contentsCourseIds], sort:{...contentsSort},
+    courseMode:contentsCourseMode, courseIds:[...contentsCourseIds], sort:{...contentsSort}, searchSort:{...searchSort},
     pages:Object.fromEntries(Object.entries(pages).filter(([key]) => key.startsWith('contents-')))};
   if (JSON.stringify(contentsHistory.at(-1)) !== JSON.stringify(location)) contentsHistory.push(location);
   if (contentsHistory.length > 50) contentsHistory.shift();
@@ -2673,6 +2690,7 @@ function contentsBack() {
   contentsOnlySelected = previous.onlySelected; contentsSearchHere = previous.here;
   contentsCourseMode = previous.courseMode; contentsCourseIds = new Set(previous.courseIds);
   contentsSort = previous.sort;
+  searchSort = previous.searchSort;
   Object.keys(pages).filter(key => key.startsWith('contents-')).forEach(key => { delete pages[key]; });
   Object.assign(pages, previous.pages);
   paintPage();
@@ -2724,17 +2742,18 @@ function sortContentList(list) {
   });
 }
 
-function sortSearchHits(list) {
-  const dir = contentsSort.dir || 1;
+function sortSearchHits(list,sort=contentsSort) {
+  const dir = sort.dir || 1;
   return list.slice().sort((a, b) => {
+    if (sort.key === 'relevance') return b.score-a.score || a.name.localeCompare(b.name) || a.path.localeCompare(b.path);
     const folder = (a.kind === "folder" ? 0 : 1) - (b.kind === "folder" ? 0 : 1);
-    if (folder && !["course", "date"].includes(contentsSort.key)) return folder;
+    if (folder && !["course", "date"].includes(sort.key)) return folder;
     let cmp = 0;
-    if (contentsSort.key === "course") {
+    if (sort.key === "course") {
       cmp = (a.course || "").localeCompare(b.course || "");
-    } else if (contentsSort.key === "type") {
+    } else if (sort.key === "type") {
       cmp = String(a.kind || "").localeCompare(String(b.kind || ""));
-    } else if (contentsSort.key === "date") {
+    } else if (sort.key === "date") {
       cmp = ((a.node && a.node.date_ts) || 0) - ((b.node && b.node.date_ts) || 0);
     } else cmp = (a.name || "").localeCompare(b.name || "");
     if (!cmp) cmp = (a.name || "").localeCompare(b.name || "");
@@ -2744,13 +2763,9 @@ function sortSearchHits(list) {
 
 function selectedContentsView(courses, nodes) {
   const picked = selectedContentNodes(nodes);
-  const names = new Map(courses.map(course => [course.id, course.name]));
   const searching = !!query.contents.trim();
-  const hits = picked.filter(node => nodeMatches(node, query.contents) && (!searching || searchCourseAllowed(node.course_id))).map(node => ({
-    key: node.id, name: node.name, course: names.get(node.course_id) || node.course_id || "",
-    kind: fileTypeKey(node), node,
-    path: [names.get(node.course_id) || node.course_id, folderTrail(nodes, node)].filter(Boolean).join(" / "),
-  }));
+  const candidates = fileSearchHits(courses, picked.filter(node => !searching || searchCourseAllowed(node.course_id)));
+  const hits = searching ? rankedContents(candidates,query.contents) : candidates;
   const heading = `<h3>Selected items (${picked.length})</h3><p class="muted">Selections from all courses. Selected folders include their downloadable files. Uncheck an item to remove it.</p>`;
   return heading + contentsResults(hits, "contents-selected", picked.length
     ? "No selected items match this search and course filter."

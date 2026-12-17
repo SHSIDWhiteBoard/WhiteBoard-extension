@@ -4,7 +4,7 @@ importScripts('config.js','core.js');
 const ORIGIN = WB_CONFIG.origin;
 const UI = chrome.runtime.getURL('ui/index.html');
 const UI_ROUTES = new Set(['/api/state','/api/session','/api/progress','/api/refresh','/api/cancel',
-  '/api/content','/api/course','/api/settings','/api/assignments','/api/open','/api/storage','/api/notification',
+  '/api/content','/api/content/search-text','/api/course','/api/settings','/api/assignments','/api/open','/api/storage','/api/notification',
   '/api/storage/clear','/api/native','/api/ready','/api/download','/api/download/cancel']);
 let dbPromise;
 function database() {

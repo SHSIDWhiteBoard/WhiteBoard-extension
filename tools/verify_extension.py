@@ -203,8 +203,35 @@ def main():
             folder_hit=ui.locator('.file-row[data-row-id="_10_1:_f_1"]')
             check_native_page(folder_hit.locator('.contents-native'),'/webapps/blackboard/content/listContent.jsp',folder_params)
             ui.locator('#contents-search').fill('Study guide')
-            ui.locator('.file-row .path').filter(has_text='Math / Exercises').wait_for()
-            assert ui.locator('.file-row').count()==2
+            ui.locator('.file-row .name mark').filter(has_text='Study').first.wait_for()
+            assert ui.locator('.file-row .path').filter(has_text='Math / Exercises').count()==1
+            assert ui.locator('.file-row').count()==4  # Two linked files and their folder descriptions.
+            assert ui.locator('.file-row .path').filter(has_text='Matched in description').count()==2
+            assert ui.locator('#contents-sort').input_value()=='relevance'
+            # Same file names in different courses, with IA in a grandparent folder only.
+            frame().evaluate("""()=>{
+                window.originalSearchNodes=state.content_nodes;
+                state.content_nodes=[...state.content_nodes,
+                  {id:'unit',course_id:'_10_1',kind:'folder',name:'Internal Assessment'},
+                  {id:'drafts',course_id:'_10_1',kind:'folder',name:'Final submissions',parent_id:'unit'},
+                  {id:'math-paper',course_id:'_10_1',kind:'file',name:'Paper.pdf',extension:'pdf',parent_id:'drafts'},
+                  {id:'other-paper',course_id:'_20_1',kind:'file',name:'IA Paper.pdf',extension:'pdf'}];
+            }""")
+            ui.locator('#contents-search').fill('math IA paper')
+            best=ui.locator('.file-row').first
+            ui.locator('.file-row[data-row-id="math-paper"]').wait_for()
+            assert best.get_attribute('data-row-id')=='math-paper'
+            assert best.locator('mark').all_text_contents()==['Paper','Math','Internal Assessment']
+            ui.locator('#contents-sort').select_option('course')
+            assert best.get_attribute('data-row-id')!='math-paper'
+            ui.locator('#contents-sort').select_option('relevance')
+            assert best.get_attribute('data-row-id')=='math-paper'
+            page.screenshot(path=str(ROOT/'build/contents-relevance.png'))
+            ui.locator('#contents-search').fill('数学 IA "paper"')
+            ui.locator('.contents-results-bar').filter(has_text='2 results').wait_for()
+            assert best.get_attribute('data-row-id')=='math-paper'
+            frame().evaluate('()=>{state.content_nodes=window.originalSearchNodes;delete window.originalSearchNodes;}')
+            print('Local relevance search, bilingual aliases, path highlights, exact phrases and alternate sorting passed.',flush=True)
             ui.locator('#contents-search-clear').click()
             ui.locator('button[data-contents-open="course:_10_1"]').click()
             assert ui.locator('.crumb .contents-native').inner_text()=='Open in Blackboard'
@@ -462,6 +489,14 @@ def main():
             ui.locator('.notification-row').filter(has_text='New reading').locator('[data-notification-contents]').click()
             ui.locator('#contents-root .file-row.hi .name').filter(has_text='New reading').wait_for()
             assert frame().evaluate('contentsPath')==['course:_10_1']
+            downloads=sum(path.endswith('/download') for path,_,_ in calls)
+            ui.locator('#contents-search').fill('"Keep this line"')
+            ui.locator('.file-row .path').filter(has_text='Matched in file text').first.wait_for()
+            assert ui.locator('.file-row').count()==1  # The Math filter is active.
+            assert ui.locator('.file-row').get_attribute('data-row-id').startswith('_10_1:_n_1:attachment:')
+            assert sum(path.endswith('/download') for path,_,_ in calls)==downloads
+            ui.locator('#contents-search-clear').click()
+            print('Search uses cached file text without additional downloads.',flush=True)
             ui.locator('nav [data-go="/home"]').click()
             ui.locator('.notification-row').filter(has_text='Changed.pdf').locator('[data-notification-details]').click()
             log=ui.locator('#notification-details .change-log')

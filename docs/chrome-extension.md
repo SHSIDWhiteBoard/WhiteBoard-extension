@@ -82,6 +82,42 @@ choice lasts for that tab during the browser session. Click **Open WhiteBoard**
 to return. The Settings sign-out control returns to Original Blackboard; use
 Blackboard's own sign-out button to end your school session.
 
+## Search in Contents
+
+Search starts in **Relevance** order. Try `math IA paper` to find `Paper.pdf`
+inside a Mathematics course's **Internal Assessment** folder. The words can
+come from different fields. Matching all terms gets a bonus, and partial
+matches still appear. Put a phrase in double quotes, such as `"final paper"`,
+to require those words together in that order. Use **Sort by** for name,
+course, upload date or file type. Clearing the search restores the browsing
+order. Folder, course and selected-item filters still apply.
+
+The local BM25F ranking gives more weight to names and course context than
+descriptions and cached file text. It accounts for term frequency, field
+length, uncommon words, exact file names and upload recency. Short forms
+such as IA match whole words. Longer words support partial matches and
+single-letter typos. Chinese words are segmented by the browser.
+
+Search uses the current local snapshot, including supported small text files
+already saved for change comparisons. It does not download additional files,
+analyze PDF or Office file bodies, log queries or clicks, or send search terms
+to a server. The index is in memory and is rebuilt as the dashboard updates.
+
+### Editing the synonym dictionary
+
+Edit [static/search-synonyms.js](../static/search-synonyms.js) in the extension
+source. Each row is a group of equivalent words or phrases. For example, to
+include another abbreviation, extend the existing row to read
+`["IA", "internal assessment", "内部评估", "內部評估", "内评", "school IA"],`.
+Keep one group per concept and use unique aliases. Save as UTF-8, run
+`python tools/build_extension.py`, reload WhiteBoard on `chrome://extensions`
+and refresh the Blackboard tab. Use the same `--output` directory as the
+unpacked copy you loaded, if different from the default.
+
+For a temporary test, edit `ui/search-synonyms.js` in the loaded unpacked
+folder and reload. The next build replaces that copy. Keep personal or
+school-specific information out of shared dictionaries and build artifacts.
+
 ## Native workflows and preview limits
 
 WhiteBoard automatically covers home/portal and supported course-content browsing

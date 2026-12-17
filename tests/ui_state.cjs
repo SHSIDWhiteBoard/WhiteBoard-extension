@@ -53,10 +53,10 @@ vm.runInContext(`
 state.content_nodes=[{id:'folder',name:'Week 1',course_id:'c',kind:'folder'},{id:'file',name:'Notes.pdf',course_id:'c',parent_id:'folder',kind:'file'}];
 contentIndex=null;
 `,c);
-assert.equal(vm.runInContext('folderTrail(state.content_nodes, state.content_nodes[1])',c),'Week 1');
+assert.equal(vm.runInContext('folderNames(state.content_nodes[1]).join(" / ")',c),'Week 1');
 assert.equal(vm.runInContext('ensureContentIndex().trails.size',c),1);
 vm.runInContext(`state.content_nodes=[{id:'folder',name:'Week 2',course_id:'c',kind:'folder'},{id:'file',name:'Notes.pdf',course_id:'c',parent_id:'folder',kind:'file'}]`,c);
-assert.equal(vm.runInContext('folderTrail(state.content_nodes, state.content_nodes[1])',c),'Week 2');
+assert.equal(vm.runInContext('folderNames(state.content_nodes[1]).join(" / ")',c),'Week 2');
 console.log('UI regression: folder path cache invalidates with content revisions.');
 
 vm.runInContext(`
