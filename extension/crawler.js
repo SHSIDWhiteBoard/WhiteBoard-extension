@@ -191,8 +191,14 @@ globalThis.WBCrawler = class {
     const pending=this.model.nodes.filter(n=>n.kind==='file'&&n.size==null&&new URL(n.url).origin===this.origin&&(!n.size_checked||Date.now()-n.size_checked>86400000));
     await this.parallel(pending,async node=>{
       const api=/\/attachments\/[^/]+\/download/.test(node.url);
-      let row=await this.request(node.url,{method:api?'GET':'HEAD',headers:api?{Range:'bytes=0-0'}:{},metadata:true,cache:false});
-      if(!api&&![200,403,404].includes(row.status))row=await this.request(node.url,{headers:{Range:'bytes=0-0'},metadata:true,cache:false});
+      let row;
+      try{
+        row=await this.request(node.url,{method:api?'GET':'HEAD',headers:api?{Range:'bytes=0-0'}:{},metadata:true,cache:false});
+        if(!api&&![200,403,404].includes(row.status))row=await this.request(node.url,{headers:{Range:'bytes=0-0'},metadata:true,cache:false});
+      }catch(error){
+        if(error.auth||this.cancelled||!node.folder_link)throw error;
+        node.size_checked=Date.now();return;
+      }
       const h=row.headers||{},range=/^bytes 0-0\/(\d+)$/.exec(h['content-range']),mime=h['content-type'];
       if((!h['content-encoding']||h['content-encoding']==='identity')&&mime&&(!/html|json/i.test(mime)||(api&&row.status===206&&range))){
         if(row.status===206&&range)node.size=Number(range[1]);
@@ -246,7 +252,11 @@ globalThis.WBCrawler = class {
           if(children.items.length||children.reason!=='Blackboard denied access to this section.')inv.activity_complete=false;
         }
         for(const child of children.items){
-          if(known.has(child.id)){const existing=inv.items.find(r=>r.id===child.id);if(existing&&!existing.parentId)existing.parentId=parent;continue;}
+          if(known.has(child.id)){
+            const existing=inv.items.find(r=>r.id===child.id);
+            if(existing){existing.parentId||=parent;existing.body??=child.body;existing.description??=child.description;}
+            continue;
+          }
           known.add(child.id);child.parentId||=parent;inv.items.push(child);if(child.hasChildren||/folder|lesson/.test(WBCore.handler(child)))queue.push(child.id);
         }
       }if(queue.length||inv.items.length>=5000){
@@ -263,18 +273,37 @@ globalThis.WBCrawler = class {
     const failures=[...(inv.failures||(inv.complete?[]:[{item_id:'',scope:'course',reason:inv.reason}]))];let complete=inv.complete;
     for(const raw of inv.items){
       this.check();const iid=String(raw.id),previous=records[iid],rev=WBCore.revision(raw);seen.add(iid);
-      if(!full&&previous?.verified&&previous.description_version===1&&rev&&JSON.stringify(previous.revision)===JSON.stringify(rev)){
+      const folder=raw.hasChildren||/folder|lesson/.test(WBCore.handler(raw))||previous?.nodes?.[0]?.kind==='folder';
+      const descriptionVersion=folder?2:1;
+      if(!full&&previous?.verified&&previous.description_version===descriptionVersion&&rev&&JSON.stringify(previous.revision)===JSON.stringify(rev)){
         previous.missing=0;this.model.stats.reused++;continue;
       }
-      let item=raw,detailStatus,detailReason='Item details could not be read.';
-      if(!item.title){
-        try{const detail=await this.request(base+'/'+encodeURIComponent(iid)+'?includeInActivityTracking=false');detailStatus=detail.status;item=detail.status===200?detail.data:null;}
-        catch(error){if(error.auth||this.cancelled)throw error;item=null;detailReason='The connection failed or timed out while reading item details.';}
+      let item=raw,detailStatus,detailReason='Item details could not be read.',verified=true;
+      if(!item.title||(folder&&item.body==null&&item.description==null)){
+        // Some listings omit the folder description even when they include
+        // its title. Keep the browsable listing if optional details are absent.
+        try{
+          const detail=await this.request(base+'/'+encodeURIComponent(iid)+'?includeInActivityTracking=false');
+          detailStatus=detail.status;
+          if(detail.status===200&&String(detail.data?.id)===iid)item={...raw,...detail.data};
+          else verified=false;
+        }catch(error){if(error.auth||this.cancelled)throw error;verified=false;detailReason='The connection failed or timed out while reading item details.';}
+        if(!verified&&raw.title&&detailStatus===404&&!previous?.nodes?.some(n=>n.folder_link))verified=true;
+        if(!verified){
+          complete=false;failures.push({item_id:iid,scope:'details',reason:detailReason,status:detailStatus});
+          if(previous||!raw.title)continue;
+        }
       }
-      if(!item||!item.id){complete=false;failures.push({item_id:iid,scope:'details',reason:detailReason,status:detailStatus});continue;}
       pathItems.push({...raw,...item});
-      const parent=WBCore.node(item,cid,this.origin),nodes=[parent];let verified=true;
-      if(parent.kind!=='folder'){
+      const parent=WBCore.node(item,cid,this.origin),nodes=[parent];
+      if(parent.kind==='folder'){
+        for(const link of parent.attachments){
+          const suffix=/\.([a-z0-9]{1,8})$/i;
+          const extension=(link.name.match(suffix)||new URL(link.url).pathname.match(suffix))?.[1]?.toLowerCase()||'';
+          nodes.push({id:parent.id+':link:'+link.url,course_id:cid,source_id:iid,parent_id:parent.id,folder_link:true,
+            name:link.name,url:link.url,kind:'file',extension,size:null,date_ts:parent.date_ts});
+        }
+      }else{
         const result=await this.listing(base+'/'+encodeURIComponent(iid)+'/attachments');
         if(result.complete){for(const attachment of result.items){const node=WBCore.attachment(attachment,parent,this.origin);if(node){nodes.push(node);if(parent.kind==='assignment'&&!parent.attachments.some(a=>a.url===node.url))parent.attachments.push({name:node.name,url:node.url});}}}
         else if(parent.kind==='file'){verified=false;complete=false;failures.push({item_id:iid,scope:'attachments',reason:result.reason,status:result.status});}
@@ -288,7 +317,7 @@ globalThis.WBCrawler = class {
       if(!verified&&previous){records[iid]={...previous,verified:false,missing:0};continue;}
       const oldNodes=new Map((previous?.nodes||[]).map(n=>[n.url,n]));
       for(const n of nodes){const prior=oldNodes.get(n.url);if(prior&&JSON.stringify(previous?.revision)===JSON.stringify(rev)){n.size=prior.size;n.size_checked=prior.size_checked;}}
-      records[iid]={revision:rev,verified,nodes,missing:0,description_version:1};this.model.stats[previous?'changed':'added']++;
+      records[iid]={revision:rev,verified,nodes,missing:0,description_version:descriptionVersion};this.model.stats[previous?'changed':'added']++;
     }
     if(complete){for(const iid of Object.keys(records)){if(seen.has(iid))continue;records[iid].missing=(records[iid].missing||0)+1;if(records[iid].missing>=2){delete records[iid];this.model.stats.removed++;}else this.model.stats.pending_removal++;}}
     else for(const [iid,prior] of Object.entries(old.records||{}))if(records[iid])records[iid].missing=prior.missing||0;

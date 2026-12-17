@@ -9,7 +9,7 @@ globalThis.WBCore = (()=>{
   }
   function safeURL(value,origin){
     if(typeof value!=='string'||!value.trim()||/[\x00-\x1f\\]/.test(value))return '';
-    try{const url=new URL(value.replace(/^@x@embeddedfile.requesturlstub@x@/i,'/'),origin);
+    try{const url=new URL(value.replace(/^@x@embeddedfile\.requesturlstub@x@\/*/i,'/'),origin);
       return ['https:','http:'].includes(url.protocol)&&!url.username&&!url.password?url.href:'';
     }catch{return '';}
   }
@@ -28,13 +28,17 @@ globalThis.WBCore = (()=>{
     doc.querySelectorAll('br,p,div,li').forEach(n=>n.append('\n'));
     return (doc.body.textContent||'').replace(/[ \t]+/g,' ').replace(/\n\s*\n/g,'\n').trim();
   }
-  function resources(value,origin){
-    const raw=typeof value==='object'?pick(value,'rawText','displayText','text')||'':value||'';
+  function resources(value,origin,linksOnly=false){
+    const raw=rawHTML(value);
+    if(!raw)return [];
     const doc=new DOMParser().parseFromString(String(raw),'text/html'),seen=new Set(),found=[];
-    for(const element of doc.querySelectorAll('a[href],iframe[src],embed[src],object[data],video[src],audio[src],source[src],img[src]')){
-      const url=safeURL(element.getAttribute('href')||element.getAttribute('src')||element.getAttribute('data'),origin);
+    for(const element of doc.querySelectorAll(linksOnly?'a[href]':'a[href],iframe[src],embed[src],object[data],video[src],audio[src],source[src],img[src]')){
+      const target=(element.getAttribute('href')||element.getAttribute('src')||element.getAttribute('data')||'').trim();
+      if(linksOnly&&target.startsWith('#'))continue;
+      const url=safeURL(target,origin);
       if(!url||seen.has(url))continue;seen.add(url);
-      found.push({url,name:(element.textContent||element.getAttribute('title')||element.getAttribute('alt')||decodeName(url)||'Embedded resource').trim()});
+      const name=element.textContent.trim()||element.getAttribute('title')?.trim()||element.getAttribute('alt')?.trim()||element.querySelector('img[alt]')?.alt.trim()||decodeName(url)||'Embedded resource';
+      found.push({url,name});
     }return found;
   }
   function decodeName(url){try{return decodeURIComponent(new URL(url).pathname.split('/').pop());}catch{return '';}}
@@ -80,9 +84,10 @@ globalThis.WBCore = (()=>{
     const ext=(String(h.fileName||raw.fileName||name).match(/\.([a-z0-9]{1,8})$/i)||[])[1]||'';
     let url=launch(origin,cid,iid,type,explicit),kind=work?'assignment':folder?'folder':/x-bb-file/.test(type)||h.fileName||raw.fileName?'file':'link';
     if(kind==='file'&&!safeURL(explicit,origin))url=origin+'/webapps/blackboard/execute/content/file?'+new URLSearchParams({cmd:'view',course_id:cid,content_id:iid});
+    const body=folder?rawHTML(raw.body)||rawHTML(raw.description):raw.body;
     const size=Number(pick(raw,'size','sizeBytes','fileSize')??pick(h,'size','sizeBytes','fileSize'));
     return {id:cid+':'+iid,source_id:iid,course_id:cid,parent_id:raw.parentId?cid+':'+raw.parentId:'',name,kind,handler:type,extension:ext.toLowerCase(),url,
-      size:Number.isFinite(size)&&size>=0?size:null,date_ts:stamp(raw.created||raw.modified),description:textHTML(raw.body),description_html:rawHTML(raw.body),attachments:resources(raw.body,origin),due:stamp(raw.dueDate||raw.availability?.adaptiveRelease?.endDate)};
+      size:Number.isFinite(size)&&size>=0?size:null,date_ts:stamp(raw.created||raw.modified),description:textHTML(body),description_html:rawHTML(body),attachments:resources(body,origin,folder),due:stamp(raw.dueDate||raw.availability?.adaptiveRelease?.endDate)};
   }
   function attachment(raw,parent,origin){
     const aid=String(raw.id||''),name=String(raw.fileName||raw.name||'Attachment');
@@ -192,7 +197,9 @@ globalThis.WBCore = (()=>{
         if(!record.verified)continue;
         const nodes=record.nodes||[],primary=nodes.find(n=>n.id===course.id+':'+id)||nodes[0];
         if(!primary)continue;
-        const normalized=nodes.map(n=>({name:n.name,kind:n.kind,parent:n.parent_id||'',description:n.description||'',due:n.due||0,
+        // Folder links are already covered by the folder HTML. Indexing them
+        // for the first time must not generate a change notification.
+        const normalized=nodes.filter(n=>!n.folder_link).map(n=>({name:n.name,kind:n.kind,parent:n.parent_id||'',description:n.description||'',due:n.due||0,
           url:n.kind==='assignment'?launch(origin,n.course_id,n.source_id,n.handler,n.url):n.url||''}));
         normalized.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
         records[id]={id:course.id+':'+id,course_id:course.id,title:primary.name,url:primary.kind==='assignment'?launch(origin,primary.course_id,primary.source_id,primary.handler,primary.url):primary.url,

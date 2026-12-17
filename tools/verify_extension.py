@@ -31,6 +31,11 @@ def main():
             <a href="javascript:alert(1)">Unsafe link</a><img src="javascript:alert(1)">
             <iframe src="/embedded"></iframe><form><button data-go="/settings">Injected control</button></form>
             <svg onload="window.descriptionExecuted=true"><a href="javascript:alert(1)">SVG link</a></svg>"""
+        folder_html = """<a href="@X@EmbeddedFile.requestUrlStub@X@/bbcswebdav/handout.pdf?week=2&amp;part=1#page=3">Study guide</a>
+            <a href="/bbcswebdav/handout.pdf?week=2&amp;part=1#page=3">Same guide</a>
+            <a href="/reading"><img src="/thumbnail.png" alt="Reading list"></a>
+            <a href="https://library.example/reference">Reference website</a>
+            <a href="#top">Top</a><a href="javascript:alert(1)">Invalid</a>"""
         calls=[];errors=[]
         def fixture(route):
             request=route.request;url=urlsplit(request.url);query=parse_qs(url.query);path=url.path
@@ -63,12 +68,15 @@ def main():
             elif path.endswith('/attachments'):
                 if state.get('folder_errors') and '/_p_1/' in path:status=403;data={}
                 else:data={'results':[] if '/_a_1/' in path or '/_n_1/' in path else [{'id':'_att_1','fileName':state['name']}]}
+            elif path.endswith('/contents/_f_1'):
+                data={'id':'_f_1','description':{'rawText':folder_html}}
             elif path.endswith('/contents'):
                 if '/_30_1/' in path:data={'results':[{'id':'old-folder','title':'Old folder','modified':'2020-01-01T00:00:00Z','hasChildren':True,'contentHandler':{'id':'resource/x-bb-folder'}}]}
                 elif state['deny']:status=403;data={}
                 else:
                     values=[{'id':'_f_1','title':'Exercises','modified':'2026-12-01T00:00:00Z','hasChildren':True,'contentHandler':{'id':'resource/x-bb-folder'}},
                             {'id':'_a_1','title':'Essay','modified':'2026-12-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-assignment'},'url':ORIGIN+'/webapps/blackboard/execute/displayIndividualContent?course_id='+path.split('/courses/')[1].split('/')[0]+'&content_id=_a_1','body':{'rawText':description_html}}]
+                    if '/_10_1/' in path:values[0]['body']={'rawText':folder_html}
                     if not state['missing']:values.append({'id':'_p_1','parentId':'_f_1','title':state['name'],'modified':state['revision'],'created':'2026-11-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-file'}})
                     if state.get('new_content'):values.append({'id':'_n_1','title':'New reading','modified':'2026-12-03T00:00:00Z','contentHandler':{'id':'resource/x-bb-document'},'url':ORIGIN+'/reading'})
                     data={'results':values}
@@ -107,6 +115,15 @@ def main():
             assert ui.locator('#home-notifications').inner_text().strip()=='Notifications'
             assert not ui.locator('nav [data-go="/home"] .notification-dot').is_visible()
             assert frame().evaluate('state.courses.length')==2
+            for course_id in ['_10_1','_20_1']:
+                links=frame().evaluate('cid=>state.content_nodes.filter(n=>n.course_id===cid&&n.folder_link)',course_id)
+                assert sorted(n['name'] for n in links)==['Reading list','Reference website','Study guide']
+                assert all(n['kind']=='file' and n['parent_id']==course_id+':_f_1' for n in links)
+                handout=next(n for n in links if n['name']=='Study guide')
+                assert handout['url']==ORIGIN+'/bbcswebdav/handout.pdf?week=2&part=1#page=3'
+                assert handout['extension']=='pdf' and handout['size']==1024
+            assert any(path=='/reading' and method=='HEAD' for path,_,method in calls)
+            assert [path for path,_,_ in calls if path.endswith('/contents/_f_1')]==['/learn/api/public/v1/courses/_20_1/contents/_f_1']
             assert frame().evaluate('state.assignments.length')==3
             assert frame().evaluate('state.assignments.find(a=>a.id==="old-work").auto_completed')
             assert frame().evaluate('state.calendar.every(e=>!e.classification_pending)')
@@ -160,6 +177,15 @@ def main():
             assert ui.locator('[data-contents-mode="tree"]').count()==0
             assert ui.locator('[data-contents-mode="folder"]').get_attribute('aria-pressed')=='true'
             assert frame().evaluate('state.contents_view_mode')=='folder'
+            ui.locator('#contents-search').fill('Study guide')
+            ui.locator('.file-row .path').filter(has_text='Math / Exercises').wait_for()
+            assert ui.locator('.file-row').count()==2
+            ui.locator('#contents-search-clear').click()
+            ui.locator('button[data-contents-open="course:_10_1"]').click()
+            ui.locator('button[data-contents-open="_10_1:_f_1"]').click()
+            assert ui.locator('.file-row').count()==4
+            assert ui.locator('.file-row').filter(has_text='Reading list').count()==1
+            print('Folder description links, detail fallback, file sizes, search and folder placement passed.',flush=True)
             ui.locator('[data-contents-mode="columns"]').click()
             ui.locator('.columns').wait_for()
             ui.locator('[data-contents-mode="folder"]').click()
@@ -340,6 +366,7 @@ def main():
             print('Old course exclusion, automatic completion, Blackboard event types, empty grade pages and grade retry passed.',flush=True)
             calls.clear();ui.locator('#refresh').click();finished()
             assert not any(path.endswith('/attachments') for path,_,_ in calls),calls
+            assert not any(path.endswith(('/contents/_f_1','/handout.pdf')) for path,_,_ in calls),calls
             assert frame().evaluate('state.content_health.stats.reused')==6
             print('Unchanged refresh reused all six content records without attachment requests.',flush=True)
             state['folder_errors']=True;frame().evaluate('refreshNow(true)');finished()
