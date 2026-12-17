@@ -24,6 +24,7 @@ async function main() {
     }, action:{onClicked:{addListener(){}}},
   };
   const worker = vm.createContext({chrome, URL, WB_CONFIG:{origin}, importScripts(){}});
+  vm.runInContext(fs.readFileSync('extension/core.js','utf8'),worker);
   vm.runInContext(fs.readFileSync('extension/background.js','utf8'),worker);
   const school = {id:'fixture',tab:{id:1,url:origin+'/'},url:origin+'/',frameId:0};
   const ui = {...school,frameId:1,url:'chrome-extension://fixture/ui/index.html'};
@@ -81,11 +82,26 @@ async function main() {
   `,worker);
   const mergedRead=await worker.dispatch({type:'save',user:'a',settingsOnly:true,value:{user:'a',origin,settingsUpdated:10,settings:{acknowledged_notifications:['second']},model:{}}},school);
   assert.deepEqual(Array.from(mergedRead.settings.acknowledged_notifications),['first','second'],'Stale preference saves cannot undo acknowledgments');
+  const week=7*24*60*60*1000, now=Date.now();
+  const savedFeed={user:'a',origin,updated:now-5000,settings:{acknowledged_notifications:['expired','recent']},
+    model:{content_notifications:[{id:'expired',detected:now-week-1,details:{text:'old'}},{id:'recent',detected:now-1000},{id:'legacy'}]}};
+  Object.assign(vm.runInContext('notificationSaved',worker),structuredClone(savedFeed));
+  const cleaned=await worker.dispatch({type:'load',user:'a'},school);
+  assert.deepEqual(Array.from(cleaned.model.content_notifications,n=>n.id),['recent','legacy']);
+  assert.equal(cleaned.model.content_notifications[1].detected,savedFeed.updated);
+  await worker.dispatch({type:'save',user:'a',value:structuredClone(savedFeed)},school);
+  const storedFeed=vm.runInContext('notificationSaved',worker);
+  assert.deepEqual(Array.from(storedFeed.model.content_notifications,n=>n.id),['recent','legacy']);
+  assert.deepEqual(Array.from(storedFeed.settings.acknowledged_notifications),['recent']);
 
   const context=vm.createContext({URL,URLSearchParams,performance,crypto:webcrypto,structuredClone,AbortController,setTimeout,clearTimeout,WB_CONFIG:{version:'test'}});
   vm.runInContext(fs.readFileSync('extension/core.js','utf8'),context);
   vm.runInContext(fs.readFileSync('extension/crawler.js','utf8'),context);
   const Engine=context.WBCrawler, core=context.WBCore;
+  const boundary={model:{content_notifications:[{id:'exact',detected:now-week},{id:'older',detected:now-week-1}]}};
+  assert(core.pruneNotifications(boundary,now));
+  assert.deepEqual(Array.from(boundary.model.content_notifications,n=>n.id),['exact']);
+  assert(!core.pruneNotifications(boundary,now));
   const notificationRecord=(id,name=id)=>({verified:true,revision:['2026-12-01','',false],nodes:[{id:'math:'+id,source_id:id,course_id:'math',kind:'link',name,url:origin+'/'+id,description:'Instructions',description_html:'<p>Instructions</p>'}]});
   const notificationModel={courses:[{id:'math',name:'Math',ink:'#123456'}],nodes:[],deadlines:[],grades:[],cache:{math:{complete:true,records:{a:notificationRecord('a'),b:notificationRecord('b')}}}};
   const baseline=core.contentSnapshot(notificationModel,origin);
@@ -157,6 +173,16 @@ async function main() {
   assert.notEqual(reversal.id,notice.id);
   assert.equal((await reloadEngine.action('/api/notification',{id:reversal.id})).before.path.at(-1),'A further edit');
   assert.equal((await reloadEngine.action('/api/notification',{id:latest.id})).after.path.at(-1),'A further edit');
+  reloadEngine.model.content_notifications.find(n=>n.id===notice.id).detected=now-week-1;
+  reloadEngine.model.content_notifications.find(n=>n.id===latest.id).detected=now-week-1;
+  let pruned=false;
+  reloadEngine.remote=async message=>{pruned=message.type==='prune';};
+  const session=await reloadEngine.action('/api/session',{});
+  assert(pruned&&session.notification_cutoff>=now-week);
+  assert.deepEqual(Array.from(reloadEngine.state().content_notifications,n=>n.id),[reversal.id]);
+  assert.equal(reloadEngine.settings.acknowledged_notifications.length,0);
+  await assert.rejects(reloadEngine.action('/api/notification',{id:latest.id}));
+  console.log('Notification expiration: seven-day boundary, old timestamps, saved details and read state passed.');
   const sample=new Engine(origin,async()=>({}));
   context.document={cookie:''};context.TextDecoder=TextDecoder;
   for(const [type,range,expected] of [['text/plain','bytes 0-3/4','test'],['text/plain','bytes 0-3/8',null],['text/plain','bytes 0-7/8',null],['text/html','bytes 0-3/4',null],['text/plain','bytes 0-65536/65537',null]]){
@@ -279,7 +305,7 @@ async function main() {
   assert.match(partialListing.reason,/connection failed or timed out/);
   listingEngine.request=async()=>{const e=Error('Session expired');e.auth=true;throw e;};
   await assert.rejects(listingEngine.listing('/first'),e=>e.auth===true);
-  const now=Date.now(),cutoff=core.yearAgo(now);
+  const cutoff=core.yearAgo(now);
   const old={id:'old',course_id:'math',content_id:'old',title:'Old assignment',kind:'assignment',ts:cutoff-1,status:'todo'};
   const current={...old,id:'current',ts:now/1000};
   let view=core.presentation({courses:[],deadlines:[old,current,{...old,id:'undated',ts:0}],grades:[],nodes:[]},{},{},origin);

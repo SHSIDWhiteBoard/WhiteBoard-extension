@@ -56,8 +56,12 @@ establishes the starting snapshot without notifications. A red dot on Home and
 the Notifications heading indicates unread notices in the current filter.
 Only **Acknowledge** marks a notice as read; opening it or revisiting Home does
 not. **Acknowledge all** marks all notices in the current filter as read.
-Acknowledged notices stay visible, and both notices and their read state survive
-reloads. Later edits produce new unread notices. Each notice summarizes the
+Acknowledged notices stay visible across reloads. WhiteBoard automatically
+deletes notices and their saved comparisons once they are more than seven days
+old, including unread notices and those hidden by filters. The week starts when
+WhiteBoard detects the change. For older notices without a detection time,
+WhiteBoard uses the account's last saved time. Cleanup runs when WhiteBoard
+opens and during use. Later edits produce new unread notices. Each notice summarizes the
 change. **See details** shows the paths before and after the change, along with
 the saved text. Green lines were added, red lines were removed and unshaded
 lines stayed the same. Viewing details leaves the notice unread. Earlier

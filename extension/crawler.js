@@ -83,7 +83,7 @@ globalThis.WBCrawler = class {
   async initialize(){
     this.cancelled=false;const user=await this.identity();this.user=String(user.id||user.uuid);
     const saved=await this.remote({type:'load',user:this.user});
-    if(this.validSaved(saved)){this.model=saved.model;this.settings=saved.settings||{};this.settingsUpdated=saved.settingsUpdated||0;}
+    if(this.validSaved(saved)){WBCore.pruneNotifications(saved);this.model=saved.model;this.settings=saved.settings||{};this.settingsUpdated=saved.settingsUpdated||0;}
     this.notificationBaseline=this.validSaved(saved)&&(this.model.files_indexed||Object.keys(this.model.cache).length)
       ?WBCore.contentSnapshot(this.model,this.origin):null;
     this.model.user=this.user;this.model.username=user.userName||user.username||'';
@@ -371,6 +371,7 @@ globalThis.WBCrawler = class {
     this.model.deadlines=WBCore.classify(this.model.deadlines||[],this.model.nodes,this.model.cache);
   }
   collectNotifications(){
+    WBCore.pruneNotifications(this);
     const feed=this.model.content_notifications||=[];
     if(!this.notificationBaseline)return feed;
     const current=WBCore.contentSnapshot(this.model,this.origin);
@@ -396,6 +397,9 @@ globalThis.WBCrawler = class {
     return result;
   }
   async action(path,body){
+    if(path==='/api/state'||path==='/api/notification'||path==='/api/session'){
+      if(WBCore.pruneNotifications(this))await this.remote({type:'prune',user:this.user});
+    }
     if(path==='/api/notification'){
       const notice=this.model.content_notifications?.find(n=>n.id===body.id);
       if(!notice||this.job.auth_required)throw Error('This notification is no longer available.');
@@ -403,7 +407,10 @@ globalThis.WBCrawler = class {
     }
     if(path==='/api/state'){await this.progress();return this.state();}
     if(path==='/api/progress')return this.progress();
-    if(path==='/api/session'){await this.verify();return {auth_required:!!this.job.auth_required};}
+    if(path==='/api/session'){
+      await this.verify();
+      return {auth_required:!!this.job.auth_required,notification_cutoff:Date.now()-WBCore.notificationLifetime};
+    }
     if(path==='/api/refresh')return this.refresh({full:body.full===true,retry_failed:body.retry_failed===true});
     if(path==='/api/cancel'){this.cancel();return this.job;}
     if(path==='/api/content'){const s=this.state();return {content_nodes:s.content_nodes,content_loaded:true,content_notice:s.content_notice,content_health:s.content_health,files_indexed:s.files_indexed,revision:s.revision};}

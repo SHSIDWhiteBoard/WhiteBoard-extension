@@ -1,6 +1,6 @@
 /* Only extension frames may dispatch UI actions; only the school content script
    may access cached account data. Never bridge arbitrary page postMessages. */
-importScripts('config.js');
+importScripts('config.js','core.js');
 const ORIGIN = WB_CONFIG.origin;
 const UI = chrome.runtime.getURL('ui/index.html');
 const UI_ROUTES = new Set(['/api/state','/api/session','/api/progress','/api/refresh','/api/cancel',
@@ -75,7 +75,11 @@ async function dispatch(message,sender) {
   }
   if (!school(sender)) throw Error('This action requires the school page.');
   if (message.type === 'dashboard') {await chrome.tabs.create({url:ORIGIN+'/webapps/portal/execute/tabs/tabAction?tab_tab_group_id=_1_1'});return {ok:true};}
-  if (message.type === 'load') return record('get',keyFor(message.user));
+  if (message.type === 'load' || message.type === 'prune') return serialize(async()=>{
+    const key=keyFor(message.user),saved=await record('get',key);
+    if(saved&&WBCore.pruneNotifications(saved))await record('put',key,saved);
+    return message.type==='load'?saved:null;
+  });
   if (message.type === 'save') {
     if (message.value?.user !== message.user || message.value?.origin !== ORIGIN) throw Error('Account mismatch.');
     return serialize(async()=>{
@@ -89,6 +93,7 @@ async function dispatch(message,sender) {
         next.settings=previous.settings;next.settingsUpdated=previous.settingsUpdated;
       }
       next.settings||={};next.settings.acknowledged_notifications=acknowledged;
+      WBCore.pruneNotifications(next);
       await record('put',key,next);
       return {settings:next.settings,settingsUpdated:next.settingsUpdated||0};
     });

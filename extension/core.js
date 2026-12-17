@@ -187,6 +187,31 @@ globalThis.WBCore = (()=>{
       return {...failure,path:['Course contents',...parts]};
     }).filter(failure=>{const key=JSON.stringify([failure.item_id,failure.scope,failure.reason,failure.status]);if(seenFailures.has(key))return false;seenFailures.add(key);return true;});
   }
+  const notificationLifetime=7*24*60*60*1000;
+  function pruneNotifications({model,settings,updated},now=Date.now()){
+    const feed=model?.content_notifications;
+    if(!feed)return false;
+    const cutoff=now-notificationLifetime;
+    let changed=false;
+    const kept=feed.filter(notice=>{
+      // Stamp older, undated notices once, before another save moves updated.
+      if(!Number.isFinite(notice.detected)){
+        notice.detected=updated||now;
+        changed=true;
+      }
+      return notice.detected>=cutoff;
+    });
+    if(kept.length!==feed.length){model.content_notifications=kept;changed=true;}
+    if(settings?.acknowledged_notifications?.length){
+      const ids=new Set(kept.map(n=>n.id));
+      const read=settings.acknowledged_notifications.filter(id=>ids.has(id));
+      if(read.length!==settings.acknowledged_notifications.length){
+        settings.acknowledged_notifications=read;
+        changed=true;
+      }
+    }
+    return changed;
+  }
   // Older notifications retained only one version in their deduplication key.
   // The parent ID is historical evidence. Its present-day name may be wrong.
   function legacyNoticeDetails(notice){
@@ -329,6 +354,6 @@ globalThis.WBCore = (()=>{
       content_health:{complete:!!model.files_indexed&&!failed.length,stats:{...model.stats,incomplete_courses:failed.length,unknown_sizes:nodes.filter(n=>n.kind==='file'&&n.size==null).length},courses:failed},content_notice:job.busy?'Saved links remain available while Blackboard is checked for changes.':failed.length?'Some course sections could not be verified. Saved files were retained.':'',
       errors:model.errors||{},deadline_colors:palette,google:{signed_in:false,sync_enabled:false,status:''},build:{version:WB_CONFIG.version,revision:'extension-preview',platform:'Chrome extension'},job};
   }
-  return {pick,rows,safeURL,stamp,date,yearAgo,modified,handler,isWork,revision,textHTML,resources,courseList,launch,calendar,node,attachment,grades,htmlGrades,gradePageComplete,gradePoints,courseScores,classify,contentFailures,contentSnapshot,contentChanges,legacyNoticeDetails,fileKey,presentation};
+  return {pick,rows,safeURL,stamp,date,yearAgo,modified,handler,isWork,revision,textHTML,resources,courseList,launch,calendar,node,attachment,grades,htmlGrades,gradePageComplete,gradePoints,courseScores,classify,contentFailures,contentSnapshot,contentChanges,legacyNoticeDetails,fileKey,notificationLifetime,pruneNotifications,presentation};
 })();
 if(typeof module!=='undefined')module.exports=WBCore;

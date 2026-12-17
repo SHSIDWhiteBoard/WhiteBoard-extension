@@ -160,6 +160,12 @@ async function checkSchoolSession({ startup = false } = {}) {
       jobError = result.message || "Your Blackboard session expired. Sign in again.";
       route = "/login";
       if (!startup) { location.hash = route; render(); }
+    } else if (state.content_notifications?.some(n => n.detected < result.notification_cutoff)) {
+      state.content_notifications = state.content_notifications.filter(n => n.detected >= result.notification_cutoff);
+      if (!startup) {
+        if (route === '/home') render();
+        else paintChrome();
+      }
     }
   } catch (_) { /* Connection failures do not imply an expired session. */ }
   finally { sessionCheckPending = false; }
@@ -1423,7 +1429,7 @@ function homeNotifications() {
       <span class="notification-actions"><button class="outline-btn notification-ack" type="button" data-notification-ack="${escapeAttr(item.id)}" aria-label="${item.acknowledged ? 'Acknowledged' : 'Acknowledge'}: ${escapeAttr(item.title)}" ${item.acknowledged ? 'disabled' : ''}>${item.acknowledged ? 'Acknowledged' : 'Acknowledge'}</button>
       <button class="outline-btn" type="button" data-notification-details="${escapeAttr(item.id)}" aria-label="See details for ${escapeAttr(item.title)}">See details</button></span></li>`;
   }).join('');
-  return `<section class="home-notifications" aria-labelledby="home-notifications"><div class="notification-heading"><h3 id="home-notifications">Notifications ${notificationDot()}</h3><button class="outline-btn" type="button" id="acknowledge-all" ${changes.some(item => !item.acknowledged) ? '' : 'disabled'}>Acknowledge all</button></div><p class="muted">Course content changes. Notices stay here after you acknowledge them.</p>${rows ? `<ul class="notification-list">${rows}</ul>` : '<p class="empty">No content changes in your selected courses.</p>'}</section>`;
+  return `<section class="home-notifications" aria-labelledby="home-notifications"><div class="notification-heading"><h3 id="home-notifications">Notifications ${notificationDot()}</h3><button class="outline-btn" type="button" id="acknowledge-all" ${changes.some(item => !item.acknowledged) ? '' : 'disabled'}>Acknowledge all</button></div><p class="muted">Notifications are automatically deleted after 7 days, even if unread.</p>${rows ? `<ul class="notification-list">${rows}</ul>` : '<p class="empty">No content changes in your selected courses.</p>'}</section>`;
 }
 
 async function showNotificationDetails(id) {
