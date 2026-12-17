@@ -174,6 +174,14 @@ assert.equal(vm.runInContext('eventNode.removed',c),true);
 assert.equal(vm.runInContext('emptyNode.hidden',c),false);
 assert.equal(vm.runInContext('state.home_due.length',c),4);
 console.log('UI regression: events disappear at their planned time without deleting calendar data or overdue assignments.');
+const meeting = vm.runInContext("assignCard({kind:'other',title:'Meeting',ts:1061,countdown:'Due in 1m'},false)",c);
+assert(meeting.includes('data-event="1"') && meeting.includes('In 00:01:00') && !meeting.includes('Due in'));
+vm.runInContext(`const eventClock={dataset:{event:'1',due:'1061'},textContent:''};
+document.querySelectorAll=s=>s==='.countdown[data-due]'?[eventClock]:[];
+clock=1002;tickCountdowns()`,c);
+assert.equal(vm.runInContext('eventClock.textContent',c),'In 00:00:59');
+assert.equal(vm.runInContext('formatCountdown(1061)',c),'Due in 00:00:59');
+assert.equal(vm.runInContext('formatCountdown(1000,true)',c),'00:00:02 ago');
 
 vm.runInContext(`
 state={assignment_history:'off',assignments:[

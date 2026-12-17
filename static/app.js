@@ -2836,7 +2836,9 @@ function assignCard(item, withActions) {
       : actionButton(`data-assign-mark="${escapeAttr(item.id)}"`, "Mark done in WhiteBoard", "submitted", "mark-btn");
     actions = `${mark}${open}${actionButton(`data-assign-ignore="${escapeAttr(item.id)}"`, "Ignore", "ignore")}`;
   }
-  const timing = submitted
+  const timing = item.kind === "other"
+    ? `<div class="countdown" data-event="1" data-due="${item.ts || 0}">${escapeHtml(formatCountdown(item.ts, true))}</div>`
+    : submitted
     ? `<div class="countdown submitted" data-due="${item.ts || 0}" data-submitted="1" data-submitted-at="${item.submitted_ts || 0}" data-local="${item.manual ? "1" : "0"}">${escapeHtml(submittedTiming(item.ts || 0, item.submitted_ts || 0, item.manual))}</div>`
     : `<div class="countdown" data-due="${item.ts || 0}" style="color:var(--text)">${escapeHtml(item.countdown || formatCountdown(item.ts || 0))}</div>`;
   return `<article class="assign ${extra}" style="border-color:${submitted ? "#94a3b8" : item.border};background:${background}" ${item.kind === "other" ? `data-open="${escapeAttr(item.url || "")}"` : `data-go="/assignments/${encodeURIComponent(dest)}"`}>
@@ -3260,18 +3262,12 @@ function formatSpan(seconds) {
   return days ? `${days}d ${clock}` : clock;
 }
 
-function formatCountdown(ts) {
+function formatCountdown(ts, event = false) {
   if (!ts) return "";
-  let seconds = Math.trunc(ts - Date.now() / 1000);
-  const overdue = seconds < 0;
-  seconds = Math.abs(seconds);
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  const secs = seconds % 60;
-  const clock = `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-  const body = days ? `${days}d ${clock}` : clock;
-  return overdue ? `Overdue ${body}` : `Due in ${body}`;
+  const seconds = Math.trunc(ts - Date.now() / 1000);
+  const body = formatSpan(Math.abs(seconds));
+  if (event) return seconds < 0 ? `${body} ago` : `In ${body}`;
+  return seconds < 0 ? `Overdue ${body}` : `Due in ${body}`;
 }
 
 function colorForDue(ts) {
@@ -3307,8 +3303,9 @@ function tickCountdowns() {
       if (node.textContent !== text) node.textContent = text;
       return;
     }
-    const text = formatCountdown(ts);
+    const text = formatCountdown(ts, node.dataset.event === "1");
     if (node.textContent !== text) node.textContent = text;
+    if (node.dataset.event === "1") return;
     const band = colorForDue(ts);
     if (node.dataset.band === band) return;
     node.dataset.band = band;
