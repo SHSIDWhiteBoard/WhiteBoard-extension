@@ -1,7 +1,7 @@
 // Each row is a group of equivalent words or phrases. Matching is case-insensitive.
 // Add a row or extend a group, then rebuild and reload the extension.
 globalThis.WBSearchSynonyms = [
-  ["math", "maths", "mathematics", "数学", "數學"],
+  ["math", "maths", "MAA", "Calc", "Calculus", "Statistics", "mathematics", "数学", "數學"],
   ["IA", "internal assessment", "内部评估", "內部評估", "内评"],
   ["EE", "extended essay", "拓展论文", "拓展論文"],
   ["TOK", "theory of knowledge", "知识论", "知識論"],
@@ -10,6 +10,18 @@ globalThis.WBSearchSynonyms = [
   ["phys", "physics", "物理"],
   ["econ", "economics", "经济学", "經濟學"],
   ["CS", "computer science", "计算机科学", "電腦科學"],
+  ["geo", "geography", "地理"],
+  ["hist", "his", "APWH", "WHAP", "APUSH", "history", "历史", "歷史"],
+  ["lang", "language", "语言", "語言"],
+  ["lit", "literature", "文学", "文學"],
+  ["art", "艺术", "藝術"],
+  ["music", "音乐", "音樂"],
+  ["drama", "戏剧", "戲劇"],
+  ["PE", "physical education", "体育", "體育"],
+  ["psych", "psychology", "心理学", "心理學"],
+  ["soc", "sociology", "社会学", "社會學"],
+  ["phil", "philosophy", "哲学", "哲學"],
+  ["ESS", "environmental systems and societies", "environmental science", "环境系统与社会", "環境系統與社會"],
   ["HW", "homework", "assignment", "作业", "作業"],
   ["PPT", "PowerPoint", "PPTX", "幻灯片", "簡報"],
   ["paper", "论文", "論文", "试卷", "試卷"],
