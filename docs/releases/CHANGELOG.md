@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.1.0-beta.2 — 18 December 2026
+
+Changes since 0.1.0 Beta 1.
+
+### New features
+
+- Search Contents by relevance across file names, courses, folder paths,
+  descriptions, and supported cached text. Combine words from different fields,
+  use quoted phrases, and find longer words with partial matches or small typos.
+- Match English and Chinese course terms through an editable synonym dictionary,
+  now expanded with aliases such as MAA, Calculus, Statistics, APWH, ESS, and PE.
+- Read notification change summaries, previous and current folder paths, and
+  line-by-line text comparisons. Open the changed item or its saved folder
+  directly in Contents without marking the notification as read.
+- Delete individual notifications and their saved comparisons. Notifications
+  and comparisons expire automatically after seven days, including unread ones.
+- Open Blackboard course and folder pages directly from Contents, and find links
+  embedded in folder descriptions as child files with checked sizes.
+
+### Bugfixes
+
+- Show event timing on event cards instead of assignment-style deadlines.
+- Prevent stale browser tabs from restoring deleted notifications.
+- When a notification's item has disappeared, navigate to its nearest available
+  saved folder or course root.
+
+### Other changes
+
+- Browser version is now `0.1.0.2`, displayed as `0.1.0-beta.2`.
+- Search ranks the local snapshot without sending queries or clicks to an external
+  service. It does not analyze PDF or Office file bodies.
+- This remains an unpacked Chrome/Edge beta for `https://shs.blackboardchina.cn`.
+  Updates are manual; browser-store publication and macOS validation are not included.
+- Keep the installed folder path when updating to retain local preferences and
+  cached data. Removing the extension deletes its local data.
+- Validated on Windows with build/regression checks and the full synthetic browser
+  suite in Playwright Chromium and Microsoft Edge using disposable profiles.
+
 ## 0.1.0-beta.1 — 8 December 2026
 
 First packaged GitHub beta of the standalone WhiteBoard Chrome / Edge extension.

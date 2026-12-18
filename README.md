@@ -3,7 +3,7 @@
 WhiteBoard brings your courses, assignments, grades, calendar and searchable
 course files into Blackboard using your existing browser sign-in.
 
-This is **0.1.0 Beta 1**, a GitHub prerelease for Chrome and Microsoft Edge.
+This is **0.1.0 Beta 2**, a GitHub prerelease for Chrome and Microsoft Edge.
 It is loaded unpacked and is not published on the Chrome Web Store or Edge Add-ons.
 Submissions, tests and downloads
 continue to use Blackboard's native pages.
@@ -17,8 +17,8 @@ Both projects are maintained under [SHSIDWhiteBoard](https://github.com/SHSIDWhi
 
 ## Install
 
-1. Download `WhiteBoard-extension-0.1.0-beta.1.zip` from the
-   [Beta 1 release](https://github.com/SHSIDWhiteBoard/WhiteBoard-extension/releases/tag/v0.1.0-beta.1).
+1. Download `WhiteBoard-extension-0.1.0-beta.2.zip` from the
+   [Beta 2 release](https://github.com/SHSIDWhiteBoard/WhiteBoard-extension/releases/tag/v0.1.0-beta.2).
 2. Extract the ZIP into a permanent folder.
 3. Open `chrome://extensions` in Chrome or `edge://extensions` in Edge, and enable
    **Developer mode**.
