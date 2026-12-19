@@ -64,6 +64,27 @@ async function displayPriority(){
     assert.equal(e.resumeSizes,null);
     assert(Number.isFinite(e.job.timings.links_displayed));
 
+    // Simulate expiry of the initial grace period. A slow frame should
+    // still have room to start while background work makes progress.
+    e.job.timings={};
+    const held=gate(),next=gate();
+    e.model.nodes=Array.from({length:15},(_,i)=>({...file,size:null,size_checked:0,url:origin+'/test'+i+'.pdf'}));
+    reads=0;
+    e.request=async()=>{
+      ++reads;
+      await (reads===1?held:next).wait;
+      return {status:403,headers:{}};
+    };
+    const slow=e.checkSizes();
+    e.resumeSizes();
+    await until(()=>reads>0,'A missing frame blocked all size checks');
+    assert.equal(reads,1,'Size checks monopolized the connection before the dashboard appeared');
+    await e.action('/api/links-displayed',{id:'current'});
+    held.resolve();
+    await until(()=>reads===11,'Size probes did not resume after display');
+    next.resolve();
+    await slow;
+    assert.equal(reads,15);
     e.job.timings={};
     globalThis.document.hidden=true;
     await e.waitForLinkDisplay();

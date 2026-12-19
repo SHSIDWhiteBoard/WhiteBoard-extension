@@ -571,7 +571,7 @@ globalThis.WBCrawler = class {
       byURL.get(node.url).push(node);
     }
     let checked=0;
-    await this.parallel([...byURL.values()],async group=>{
+    const probe=async group=>{
       const node=group[0];
       const api=/\/attachments\/[^/]+\/download/.test(node.url);
       let row;
@@ -590,7 +590,15 @@ globalThis.WBCrawler = class {
       }
       if(++checked%128===0)this.job.revision++;
       if(checked%512===0)this.scheduleCheckpoint();
-    },10);
+    };
+    // When a busy browser missed the display window, let a single probe
+    // make progress without filling every connection before the first frame.
+    const groups=[...byURL.values()];
+    while(groups.length&&this.dashboardAttached&&!document.hidden&&this.job.timings.links_displayed==null){
+      this.check();
+      await probe(groups.pop());
+    }
+    await this.parallel(groups,probe,10);
   }
   async courseGrades(course){
     const id=encodeURIComponent(course.id),u=encodeURIComponent(this.user);
