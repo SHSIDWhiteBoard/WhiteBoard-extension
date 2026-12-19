@@ -12,6 +12,7 @@ globalThis.WBCrawler = class {
   }
   resetContentVersion(){
     this.contentKey=crypto.randomUUID();this.contentRevision=0;this.contentUpdates=new Map();
+    this.calendarSource=null;this.calendarRevision=0;
   }
   contentChanged(cid){
     this.contentUpdates.set(cid,++this.contentRevision);
@@ -312,23 +313,28 @@ globalThis.WBCrawler = class {
   markTime(name){
     this.job.timings[name]??=+((performance.now()-this.started)/1000).toFixed(3);
   }
-  async calendars(courses){
+  calendarReads(){
     const start=encodeURIComponent(new Date(Date.now()-186*86400000).toISOString());
     const end=encodeURIComponent(new Date(Date.now()+366*86400000).toISOString());
     const paths=[
       `/learn/api/v1/calendars/dueDateCalendarItems?startDate=${start}&endDate=${end}`,
       `/learn/api/v1/calendars/calendarItems?startDate=${start}&endDate=${end}`,
       `/learn/api/public/v1/calendars/items?since=${start}&until=${end}`];
+    // Read dates while memberships are on the wire. Only interpret course
+    // names and IDs after this account's current enrollments are known.
+    return paths.map(path=>this.request(path).catch(error=>({error})));
+  }
+  async calendars(courses,reads=this.calendarReads()){
     const values=[];
-    await this.parallel(paths,async (path,index)=>{
-      let result;
-      try{result=await this.request(path);}catch(error){if(error.auth||this.cancelled)throw error;return;}
+    await this.parallel(reads,async (pending,index)=>{
+      const result=await pending;
+      if(result.error){if(result.error.auth||this.cancelled)throw result.error;return;}
       if(result.status!==200||!WBCore.rows(result.data))return;
       values[index]=WBCore.calendar(result.data,courses,this.origin);
       const all=values.flat().filter(item=>!this.excluded.has(item.course_id));
       // Keep the previous calendar until a useful response arrives. Merge in
       // endpoint order regardless of the order the requests completed in.
-      if(!all.length&&values.filter(Boolean).length<paths.length)return;
+      if(!all.length&&values.filter(Boolean).length<reads.length)return;
       this.model.deadlines=[...new Map(all.map(d=>[d.course_id+':'+d.id,d])).values()];
       this.updateRanks(courses);
       if(this.model.deadlines.some(d=>d.kind==='assignment'))this.markTime('first_assignment');
@@ -347,11 +353,20 @@ globalThis.WBCrawler = class {
     this.previews=new Map();this.prepared=new WeakMap();this.textTasks=[];this.pendingCourses=new Set();this.foreground=new Set();
     this.model.stats={reused:0,added:0,changed:0,removed:0,pending_removal:0};
     const previous=this.model.courses;
-    let courses=previous;
+    let courses=previous,calendarRequests;
     if(!retry_failed){
-      const u=encodeURIComponent(this.user),membership=await this.firstList([
+      const u=encodeURIComponent(this.user),enrollments=this.firstList([
         `/learn/api/v1/users/${u}/memberships?expand=course`,`/learn/api/public/v1/users/${u}/courses`, '/learn/api/v1/users/me/memberships?expand=course']);
-      if(!membership?.complete)throw Error(membership?.reason||'Could not load courses.');
+      calendarRequests=this.calendarReads();
+      let membership;
+      try{
+        membership=await enrollments;
+        if(!membership?.complete)throw Error(membership?.reason||'Could not load courses.');
+      }catch(error){
+        if(error.auth)this.expire();
+        await Promise.allSettled(calendarRequests);
+        throw error;
+      }
       courses=WBCore.courseList(membership.items);
       const ids=new Set(courses.map(c=>c.id));
       const known=new Map(previous.map(c=>[c.id,c]));
@@ -421,7 +436,7 @@ globalThis.WBCrawler = class {
       }
     };
     const ordered=courses.slice().sort((a,b)=>this.courseRanks.get(a.id)-this.courseRanks.get(b.id));
-    const calendar=retry_failed?null:this.calendars(courses);
+    const calendar=retry_failed?null:this.calendars(courses,calendarRequests);
     const links=this.parallel(ordered,async course=>{
       await checkCourse(course);
       this.stage('checking_links',`Checked ${++completed} of ${courses.length} courses. New links appear as they arrive.`,.1+.7*completed/Math.max(1,courses.length));
@@ -432,10 +447,14 @@ globalThis.WBCrawler = class {
       // currently visible rows, so replaced attachment links cannot accumulate.
       this.stage('file_links','Course links checked. Finishing grades, text and sizes…',.82);
       this.job.links_checked=true;
+      if(!retry_failed&&!this.textTasks.length)this.model.baseline_ready=true;
       this.scheduleCheckpoint(true);
       const text=this.parallel(this.textTasks,task=>task(),6);
       await this.join([text.then(()=>{
         if(!retry_failed)this.model.baseline_ready=true;
+        // A last course waiting for a text comparison should be available on
+        // the next visit even if the user closes the tab during size checks.
+        if(this.textTasks.length)this.scheduleCheckpoint(true);
       }),this.checkSizes()]);
     }finally{
       const errors=await Promise.all(gradeTasks);
@@ -610,7 +629,10 @@ globalThis.WBCrawler = class {
           const other=await read(base+suffix,notify);
           if(other.complete||!result.items.length)result=other;
         }
-        if(!result.complete){
+        // A direct 403 is already a useful answer. Report the exact folder,
+        // keep its old links, and retry the public path on every visit. An
+        // explicit full refresh or retry also checks the native alternative.
+        if(!result.complete&&(full||result.status!==403)){
           const path=`/learn/api/v1/courses/${id}/contents`+suffix;
           const other=await this.listing(path,notify);
           if(other.complete||!result.items.length)result={...other,path};
@@ -995,7 +1017,11 @@ globalThis.WBCrawler = class {
     const incremental=token?.key===this.contentKey&&Number.isInteger(token.revision)&&token.revision>=0&&token.revision<=this.contentRevision;
     const changed=incremental?new Set([...this.contentUpdates].filter(([,v])=>v>token.revision).map(([id])=>id)):null;
     const result=WBCore.presentation(this.visibleModel(),this.settings,this.job,this.origin,changed),read=new Set(this.settings.acknowledged_notifications||[]);
-    result.content_token={key:this.contentKey,revision:this.contentRevision};
+    if(this.calendarSource!==this.model.deadlines){
+      this.calendarSource=this.model.deadlines;
+      this.calendarRevision++;
+    }
+    result.content_token={key:this.contentKey,revision:this.contentRevision,calendar:this.calendarRevision};
     if(changed)result.content_courses=[...changed];
     result.auth_required=!!this.job.auth_required;
     result.content_notifications=this.collectNotifications().map(({revision_key,details,...notice})=>{
@@ -1004,6 +1030,28 @@ globalThis.WBCrawler = class {
       const location=version?.folder_ids?{folder_ids:version.folder_ids}:{folder_names:version?.path?.slice(1,-1)};
       return {...notice,...location,acknowledged:read.has(notice.id)};
     });
+    return result;
+  }
+  dashboard(token){
+    const result=this.state(token);
+    if(!result.content_courses)return result;
+    // Chrome serializes references as duplicate JSON at both message hops.
+    // Reuse each date once across Home, Assignments and the course pages.
+    const indexes=new Map(result.calendar.map((day,i)=>[day,i]));
+    result.home_due=result.home_due.map(day=>indexes.get(day));
+    for(const page of Object.values(result.course_pages))page.upcoming=page.upcoming.map(day=>indexes.get(day));
+    delete result.assignments;
+    result.calendar_references=true;
+    if(result.content_token.calendar===token.calendar){
+      // The deadline array is replaced when the calendar changes. While it
+      // stays the same, only a course update can change embedded instructions.
+      const changed=new Set(result.content_courses);
+      for(const day of result.calendar){
+        if(changed.has(day.course_id))continue;
+        delete day.description;delete day.description_html;delete day.attachments;
+        day.cached_details=true;
+      }
+    }
     return result;
   }
   async action(path,body){
@@ -1036,7 +1084,10 @@ globalThis.WBCrawler = class {
       if(!notice||this.job.auth_required)throw Error('This notification is no longer available.');
       return notice.details||WBCore.legacyNoticeDetails(notice);
     }
-    if(path==='/api/state'){await this.progress();return this.state(body?.content_token);}
+    if(path==='/api/state'){
+      await this.progress();
+      return body?.calendar_references?this.dashboard(body.content_token):this.state(body?.content_token);
+    }
     if(path==='/api/progress')return this.progress();
     if(path==='/api/session'){
       await this.verify();

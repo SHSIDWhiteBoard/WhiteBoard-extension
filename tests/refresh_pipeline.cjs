@@ -46,13 +46,13 @@ async function until(test,label){
 
 async function progressive(){
   const {e,writes,log}=fixture();
-  const slowCourse=gate(),slowCalendar=gate(),grades=gate(),sizes=gate(),requests=[];
+  const enrollment=gate(),slowCourse=gate(),slowCalendar=gate(),grades=gate(),sizes=gate(),requests=[];
   const due={id:'due',courseId:'slow',contentId:'essay',title:'Essay',type:'assignment',
     contentHandler:'resource/x-bb-assignment',startDate:iso(current+3000)};
   e.request=async path=>{
     const url=new URL(path,origin),p=url.pathname;
     requests.push(p);
-    if(p.endsWith('/memberships'))return json(['slow','fast'].map(id=>({id,course:{id,name:id}})));
+    if(p.endsWith('/memberships')){await enrollment.wait;return json(['slow','fast'].map(id=>({id,course:{id,name:id}})));}
     if(p.endsWith('/dueDateCalendarItems'))return json([due]);
     if(p.endsWith('/calendarItems'))await slowCalendar.wait;
     if(p.includes('/calendars/'))return json([]);
@@ -66,6 +66,9 @@ async function progressive(){
   e.courseGrades=async()=>{await grades.wait;return [];};
   e.checkSizes=()=>sizes.wait;
   await e.refresh();
+  await until(()=>requests.some(url=>url.endsWith('/dueDateCalendarItems')),'Calendar waited for the enrollment list');
+  assert.equal(e.model.deadlines.length,0,'Associate dates only after memberships load');
+  enrollment.resolve();
   await until(()=>e.model.cache.fast&&e.model.deadlines.length,'Fast links and due dates waited for another branch');
   assert(e.state().content_nodes.some(n=>n.name==='Guide.pdf'&&n.url.endsWith('/a/download')));
   assert.equal(e.state().assignments.length,1);
@@ -74,13 +77,26 @@ async function progressive(){
   await e.action('/api/priority',{assignment:'due'});
   await until(()=>e.state().assignments[0].description==='Start with Chapter 2','Selected assignment was not promoted');
   assert.equal(e.model.cache.slow,undefined,'A preview must not become a saved record');
+  const before=e.state();
+  const compact=await e.action('/api/state',{content_token:before.content_token,calendar_references:true});
+  assert.equal(compact.assignments,undefined);
+  assert.equal(compact.calendar[0].cached_details,true);
+  assert.equal(compact.calendar[0].description,undefined);
+  assert.deepEqual(compact.home_due,[0]);
+  assert.equal(e.state().assignments[0].description,'Start with Chapter 2','Packing a view cannot mutate the evidence');
   slowCourse.resolve();
   await until(()=>e.model.cache.slow,'Slow course did not resolve');
+  const updated=e.dashboard(before.content_token);
+  assert(!updated.calendar[0].cached_details);
+  assert.equal(updated.calendar[0].description,'Start with Chapter 2');
+  assert(updated.calendar[0].attachments.some(a=>a.url.endsWith('/b/download')));
+  const beforeCalendar=updated.content_token;
   assert(!e.job.links_checked,'Do not report all links checked before the last calendar reply');
   slowCalendar.resolve();
   await until(()=>e.job.links_checked,'Grades or sizes blocked link completion');
   assert(e.job.busy);
   assert(e.state().assignments[0].attachments.some(a=>a.url.endsWith('/b/download')));
+  assert(!e.dashboard(beforeCalendar).calendar[0].cached_details,'A new calendar snapshot must supply its own details');
   assert.equal(requests.filter(p=>p.endsWith('/contents/essay')).length,1,'A click and crawl share one detail request');
   assert.equal(e.state().content_notifications.length,0);
   assert(e.job.timings.file_links>=e.job.timings.first_file);
@@ -291,6 +307,27 @@ async function bulkFiles(){
   console.log('Bulk file IDs match the verified item, parent, handler, name and course or fall back individually.');
 }
 
+async function deniedFolders(){
+  const {e}=fixture(),course={id:'math'};
+  const row={...content('chapter','folder'),hasChildren:true};
+  const calls=[];
+  e.request=async path=>{
+    const p=new URL(path,origin).pathname;
+    calls.push(p);
+    if(p.endsWith('/contents'))return json([row]);
+    return {status:403};
+  };
+  const denied=await e.inventory(course);
+  assert(!denied.complete);
+  assert.equal(denied.failures[0].item_id,'chapter');
+  assert.equal(denied.failures[0].status,403);
+  assert(calls.some(p=>p.includes('/public/')&&p.endsWith('/children')));
+  assert(!calls.some(p=>p.includes('/api/v1/')&&p.endsWith('/children')));
+  await e.inventory(course,{full:true});
+  assert(calls.some(p=>p.includes('/api/v1/')&&p.endsWith('/children')));
+  console.log('A direct folder denial stays visible, with the native fallback available on full refresh or retry.');
+}
+
 async function fallback(){
   const {e}=fixture(),course={id:'math'},requests=[];
   const root=content('root','folder'),unit={...content('week','folder'),parentId:'root'};
@@ -385,6 +422,39 @@ async function checkpoints(){
   console.log('Compact snapshots, versioned updates, peer polling, cancellation and restart passed.');
 }
 
+async function textCheckpoint(){
+  const {e,writes}=fixture(),text=gate(),sizes=gate();
+  e.firstList=async()=>({complete:true,items:[{id:'math',name:'Math'}]});
+  e.request=async path=>{
+    const p=new URL(path,origin).pathname;
+    if(p.includes('/calendars/'))return json([]);
+    if(p.endsWith('/contents'))return json([{...content('notes','document'),body:'Notes'}]);
+    if(p.endsWith('/attachments'))return json([{id:'plain',fileName:'readme.txt'}]);
+    assert.fail('Unexpected request');
+  };
+  e.courseGrades=async()=>[];
+  e.captureTextFiles=async()=>{await text.wait;return [{key:'attachment:plain',text:'Example'}];};
+  e.checkSizes=()=>sizes.wait;
+  await e.refresh();
+  await until(()=>e.job.links_checked&&writes.length,'Link checkpoint did not run');
+  assert(e.state().content_nodes.some(n=>n.name==='readme.txt'));
+  assert(!writes.at(-1).value.model.baseline_ready);
+  text.resolve();
+  await until(()=>writes.at(-1).value.model.baseline_ready,'A slow size probe held up the notification baseline');
+  const saved=writes.at(-1).value;
+  assert(!saved.model.files_indexed);
+  assert.equal(saved.model.cache.math.records.notes.textFiles[0].text,'Example');
+  const reloaded=fixture().e;
+  reloaded.remote=async()=>structuredClone(saved);
+  await reloaded.initialize();
+  assert(reloaded.notificationBaseline);
+  assert(reloaded.state().content_nodes.some(n=>n.name==='readme.txt'));
+  sizes.resolve();
+  await e.running;
+  assert.equal(e.job.error,'');
+  console.log('Link and text checkpoints survive closing a tab before file sizes finish.');
+}
+
 async function upgrade(){
   const {e}=fixture(),course={id:'math',name:'Math'};
   const row={...content('essay','assignment'),description:'Recovered instructions'};
@@ -416,6 +486,7 @@ async function upgrade(){
 (async()=>{
   await upgrade();
   await checkpoints();
+  await textCheckpoint();
   await progressive();
   await pendingReads();
   await columnLinks();
@@ -423,5 +494,6 @@ async function upgrade(){
   await incompleteBoundary();
   await acknowledgeBetweenWrites();
   await bulkFiles();
+  await deniedFolders();
   await fallback();
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -22,23 +22,17 @@
     originalOverflow??=document.documentElement.style.overflow;document.documentElement.style.overflow='hidden';
     root.style.height='100vh';frame.hidden=false;frame.style.display='block';root.querySelector('button').textContent='Original Blackboard';shown=true;
   }
-  async function show(){
+  async function show(automatic=false){
     if(!supported()){await remote({type:'dashboard'});return;}
     if(!engine){await start(true);return;}
     if(engine.job.auth_required){location.reload();return;}
     wanted=true;
-    await remote({type:'mode-set',native:false});
+    if(!automatic)await remote({type:'mode-set',native:false});
     if(delayed&&frame&&!ready){
       delayed=false;frame.remove();frame=null;
       root.querySelector('span').textContent='WhiteBoard · browser preview';
     }
     if(!frame){frame=document.createElement('iframe');frame.src=chrome.runtime.getURL('ui/index.html');frame.title='WhiteBoard dashboard';frame.hidden=true;frame.style.cssText='width:100%;height:calc(100% - 38px);border:0;background:white;display:none;';root.append(frame);
-      // Read school data while the dashboard's scripts and styles load. The
-      // frame joins this job, even if it has already finished by first paint.
-      engine.refresh({initial:true}).catch(error=>{
-        if(error.auth){wanted=false;restore();}
-        root.querySelector('span').textContent=error.message;
-      });
       timeout=setTimeout(()=>{
         if(ready||!wanted)return;
         // The original page is still usable. Keep a late frame and the
@@ -62,14 +56,32 @@
     if(starting)return starting;
     starting=(async()=>{
       if(!supported()&&!force)return;
-      toolbar();
-      const candidate=new WBCrawler(WB_CONFIG.origin,remote);
+      // Start on document_start, but wait for the host's body before mounting.
+      const mounted=(document.body?Promise.resolve():new Promise(done=>
+        document.addEventListener('DOMContentLoaded',done,{once:true}))).then(()=>{
+          if(supported())toolbar();
+        });
       try{
-        const [,nativeOnly]=await Promise.all([candidate.initialize(),remote({type:'mode'})]);
+        const nativeOnly=await remote({type:'mode'});
+        if(nativeOnly&&!force){await mounted;return;}
+        const candidate=new WBCrawler(WB_CONFIG.origin,remote);
+        await candidate.initialize();
+        if(!supported())return;
         engine=candidate;
-        if((!nativeOnly||force)&&supported())await show();
+        // Let the portal finish rendering while course and calendar requests
+        // run. A new or retried frame always joins this same refresh.
+        candidate.refresh({initial:true}).catch(async error=>{
+          if(error.auth){wanted=false;restore();}
+          await mounted;
+          if(root)root.querySelector('span').textContent=error.message;
+        });
+        await mounted;
+        if(supported()&&!candidate.job.auth_required)await show(!nativeOnly);
       }
-      catch(error){restore();root.querySelector('span').textContent=error.message;}
+      catch(error){
+        await mounted;restore();
+        if(root)root.querySelector('span').textContent=error.message;
+      }
     })().finally(()=>starting=null);return starting;
   }
   chrome.runtime.onMessage.addListener((message,sender,reply)=>{

@@ -3,6 +3,7 @@
 Requires Playwright Chromium. Uses disposable extension/browser profiles and no
 real credentials. No production browser profile or school data is modified.
 """
+import argparse
 import json
 from pathlib import Path
 import tempfile
@@ -15,7 +16,18 @@ from build_extension import build
 ROOT=Path(__file__).resolve().parents[1]
 ORIGIN='https://school.example'
 
+def chromium_args(extension, low_memory):
+    """Keep test-only browser settings out of the extension and normal profiles."""
+    flags=['--disable-gpu']
+    if low_memory:
+        flags.extend(['--enable-low-end-device-mode','--js-flags=--optimize-for-size'])
+    return flags+[f'--disable-extensions-except={extension}',f'--load-extension={extension}']
+
+
 def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--low-memory', action='store_true', help='Use Chromium and V8 memory-saving modes')
+    args=parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='whiteboard-mv3-test-',ignore_cleanup_errors=True) as directory:
         base=Path(directory);extension=build(base/'extension',ORIGIN)
         state={'user':'user-a','revision':'2026-12-01T00:00:00Z','name':'Practice.pdf','missing':False,'deny':False}
@@ -131,7 +143,7 @@ def main():
         with sync_playwright() as p:
             def context():
                 ctx=p.chromium.launch_persistent_context(str(base/'profile'),channel='chromium',headless=True,
-                    args=['--disable-gpu',f'--disable-extensions-except={extension}',f'--load-extension={extension}'])
+                    args=chromium_args(extension,args.low_memory))
                 # Finish installation before intercepting the worker's requests.
                 worker=(ctx.service_workers or [ctx.wait_for_event('serviceworker',timeout=90000)])[0]
                 assert worker.url.startswith('chrome-extension://') and worker.evaluate("typeof dispatch === 'function'")
@@ -172,6 +184,18 @@ def main():
             assert page.locator('#native-submit').evaluate('(e)=>e.inert || e.closest("[inert]")!==null')
             assert frame().evaluate('state.graded.some(g=>g.label==="8 / 10")')
             assert frame().evaluate('state.assignments[0].status==="submitted"')
+            assert frame().evaluate("""async()=>{
+                const original=state.assignments.find(a=>a.id==='deadline');
+                const update=await api('/api/state',{content_token:state.content_token,calendar_references:true});
+                const day=update.calendar.find(d=>d.id==='deadline');
+                if (!day.cached_details || day.description_html || update.assignments || update.content_nodes.length) return false;
+                await loadState();
+                const current=state.assignments.find(a=>a.id==='deadline');
+                return current.description_html===original.description_html && current.description_html.includes('Writing instructions') &&
+                    current.attachments.some(file=>file.url.endsWith('/rubric.pdf')) &&
+                    current===state.calendar.find(d=>d.id==='deadline') && state.home_due.every(d=>d.id);
+            }""")
+            print('Progress messages reuse calendar rows, instructions and download links without losing details.',flush=True)
             for surface in ['assignments','calendar','graded','content_nodes']:
                 assert frame().evaluate('''surface=>state[surface].filter(r=>(r.title||r.name)==='Essay').every(r=>{
                     const url=new URL(r.url);return url.pathname==='/webapps/assignment/uploadAssignment'&&url.searchParams.get('content_id')==='_a_1'&&url.searchParams.get('mode')==='view';
@@ -466,6 +490,8 @@ def main():
             assert frame().evaluate('state.content_nodes.some(n=>n.name==="Practice.pdf")')
             ui.locator('nav [data-go="/contents"]').click()
             ui.locator('summary').filter(has_text='Refresh coverage needs attention').click()
+            frame().evaluate('render()')
+            assert ui.locator('#refresh-coverage').evaluate('panel=>panel.open')
             assert 'Course contents / Exercises / Week <1>' in ui.locator('.content-failures').first.inner_text()
             assert 'HTTP 403' in ui.locator('.content-failures').first.inner_text()
             page.screenshot(path=str(ROOT/'build/content-failures.png'))
@@ -743,6 +769,11 @@ def main():
             assert sorted(path.split('/')[-2] for path,_,_ in calls if path.endswith('/attachments') and '_batch_' in path)==['_batch_missing','_batch_unsafe']
             assert len([path for path,_,_ in calls if path.endswith('/listContent.jsp')])==1
             print('Inert folder attachment parsing, individual fallback and links in bodies passed.',flush=True)
+            ui.locator('nav [data-go="/settings"]').click()
+            ui.locator('#refresh-measurements summary').click()
+            frame().evaluate('render()')
+            assert ui.locator('#refresh-measurements').evaluate('panel=>panel.open')
+            assert '2 items checked through folder listings' in ui.locator('#refresh-measurements').inner_text()
             state['user']=None;page.reload();page.locator('#whiteboard-extension-root').wait_for()
             page.wait_for_function("()=>document.querySelector('#whiteboard-extension-root').textContent.includes('Sign in')")
             assert page.locator('#native-submit').is_visible();assert page.locator('#whiteboard-extension-root iframe').count()==0

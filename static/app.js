@@ -132,13 +132,29 @@ async function loadState() {
   const generation = pollGen;
   const previous = state;
   const token = previous?.extension && previous.content_loaded && previous.content_token;
-  const next = await api("/api/state", token ? { content_token: token } : {});
+  const next = await api("/api/state", token ? { content_token: token, calendar_references: true } : {});
   if (generation !== pollGen) return;
   if (Array.isArray(next.content_courses) && token && next.content_token?.key === token.key) {
     const changed = new Set(next.content_courses);
     next.content_nodes = changed.size
       ? previous.content_nodes.filter(node => !changed.has(node.course_id)).concat(next.content_nodes)
       : previous.content_nodes;
+    if (next.calendar_references) {
+      next.calendar.forEach((day, i) => {
+        if (!day.cached_details) return;
+        const cached = previous.calendar[i];
+        if (cached && cached.id === day.id && cached.course_id === day.course_id) {
+          day.description = cached.description;
+          day.description_html = cached.description_html;
+          day.attachments = cached.attachments;
+        }
+        delete day.cached_details;
+      });
+      next.assignments = next.calendar.filter(day => day.kind === "assignment");
+      next.home_due = next.home_due.map(index => next.calendar[index]);
+      for (const page of Object.values(next.course_pages)) page.upcoming = page.upcoming.map(index => next.calendar[index]);
+      delete next.calendar_references;
+    }
     delete next.content_courses;
   }
   state = next;
@@ -189,7 +205,7 @@ async function boot() {
     jobError = error.message;
   }
   // The extension's content script has already checked the account to load this
-  // snapshot. Its refresh verifies again before starting school requests.
+  // snapshot. The initial refresh also runs in that verified account.
   if (!needsLogin() && !state.extension) await checkSchoolSession({ startup: true });
   route = needsLogin() ? "/login" : "/home";
   setInterval(tickCountdowns, 1000);
@@ -1372,8 +1388,13 @@ function paintPage() {
   });
   const search = document.activeElement;
   const activeSearch = search?.matches?.('#contents-search, #list-search') && body.contains(search);
+  const expanded = Array.from(body.querySelectorAll('details[open][data-keep-open]'), panel => panel.id);
   const banner = jobError ? `<div class="banner">${escapeHtml(jobError)}</div>` : "";
   body.innerHTML = banner + viewFor(route) + (logoutDialog ? `<div class="modal-back"><div class="modal" role="dialog" aria-modal="true"><h3>Sign out of WhiteBoard</h3><p>Your WhiteBoard school session and saved Google credentials will be removed. Your regular browser session is separate.</p><label class="row"><input id="keep-offline" type="checkbox" />Keep an offline dashboard on this computer</label><p class="muted">Anyone using this computer account can open an offline copy.</p><label class="row"><input id="keep-crawl-cache" type="checkbox" checked />Keep file index for faster next sign-in</label><p class="muted">Keeps file names, course-page content, links, and sizes locally for this school account. Used after signing in to the same account; grades and login credentials are not included. Clear both choices to remove saved dashboard and file data.</p><div class="row"><button class="text-btn" id="logout-cancel">Cancel</button><button class="fill-btn" id="logout-confirm">Sign out</button></div></div></div>` : "");
+  for (const id of expanded) {
+    const panel = document.getElementById(id);
+    if (panel) panel.open = true;
+  }
   if (activeSearch) {
     const next = document.getElementById(search.id);
     if (next && next.dataset.key === search.dataset.key && next.value === search.value) {
@@ -2261,7 +2282,7 @@ function contentsView() {
 function contentHealthView() {
   const health = state.content_health || {}, stats = health.stats || {}, failed = health.courses || [];
   if (!Object.keys(stats).length) return '';
-  return `<details class="card"><summary>${health.complete ? 'All requested course sections verified' : 'Refresh coverage needs attention'}</summary>
+  return `<details id="refresh-coverage" data-keep-open class="card"><summary>${health.complete ? 'All requested course sections verified' : 'Refresh coverage needs attention'}</summary>
     <p>${stats.reused || 0} reused · ${stats.changed || 0} changed · ${stats.added || 0} added · ${stats.removed || 0} removed · ${stats.pending_removal || 0} awaiting removal confirmation · ${stats.unknown_sizes || 0} unknown sizes</p>
     ${failed.map(course => `<section class="content-failures"><h3>${escapeHtml(course.name)}</h3>${course.failures?.length ? `<ul>${course.failures.map(failure=>{
       const scope={course:'Course listing',folder:'Folder listing',details:'Item details',attachments:'Attachment links'}[failure.scope]||'Content';
@@ -2978,11 +2999,16 @@ function storageView() {
 
 function refreshMetricsView() {
   const job = state.job || {}, times = job.timings || {}, metrics = job.metrics || {};
+  const savedFiles = state.content_health?.stats?.reused && state.content_nodes?.some(node => node.kind === 'file');
+  const fileTime = times.first_file != null ? times.first_file + ' s' : savedFiles ? 'from cache' : '—';
+  const fallbackCount = state.extension && job.links_checked
+    ? state.assignments.filter(item => item.url?.includes('/bb-mygrades-BBLEARN/myGrades?')).length : 0;
   if (!Object.keys(times).length) return '';
-  return `<details class="card"><summary>Last refresh measurements</summary>
-    ${state.extension ? `<p>First assignment link ${times.first_assignment ?? '—'} s · First file link ${times.first_file ?? '—'} s</p>` : ''}
+  return `<details id="refresh-measurements" data-keep-open class="card"><summary>Last refresh measurements</summary>
+    ${state.extension ? `<p>First assignment ${times.first_assignment != null ? times.first_assignment + ' s' : '—'} · First file link ${fileTime}</p>` : ''}
     <p>Deadlines checked ${times.deadlines ?? '—'} s · Links checked ${times.file_links ?? '—'} s · Total ${times.complete ?? times.elapsed ?? '—'} s</p>
-    ${state.extension ? `<p>${job.writes || 0} local saves · Up to ${metrics.peak || 0} simultaneous requests · ${metrics.bulk_files || 0} files resolved in batches</p>
+    ${state.extension ? `<p>${job.writes || 0} local saves · Up to ${metrics.peak || 0} simultaneous requests · ${metrics.bulk_files || 0} files resolved in batches · ${metrics.folder_items || 0} items checked through folder listings</p>
+      ${fallbackCount ? `<p>${fallbackCount} calendar entries open course grades because no matching activity link was available.</p>` : ''}
       ${state.content_health?.courses?.length || state.errors?.calendar ? '<p>Some links could not be verified. See refresh coverage in Contents.</p>' : ''}` : ''}
     <p>${metrics.requests || 0} requests · ${metrics.cache_hits || 0} reused responses within this refresh. Request time below is cumulative across parallel requests, not wall-clock loading time.</p>
     ${Object.entries(metrics.classes || {}).map(([name,row]) => `<p>${escapeHtml(name.replaceAll('_',' '))}: ${row.requests} requests, ${row.retries} retries, ${row.failures} failed, ${row.repeated_urls} repeated, ${(row.elapsed_ms/1000).toFixed(2)} s</p>`).join('')}
@@ -3056,7 +3082,7 @@ function settingsView() {
     <h2 style="font-size:20px">Colors</h2>
     <div class="card"><p class="muted">Borders show how close a deadline is. Fills show which course an item belongs to.</p>${swatches}
       <button class="text-btn" id="reset-deadline-colors">Reset deadline colors</button></div>
-    <details class="card"><summary>Course colors (${state.courses.length})</summary><p class="muted">Choose a course color.</p>${courseColors}</details>
+    <details id="course-colors" data-keep-open class="card"><summary>Course colors (${state.courses.length})</summary><p class="muted">Choose a course color.</p>${courseColors}</details>
     ${state.courses.some((course) => course.custom) ? '<button class="text-btn" id="reset-course-colors">Reset course colors</button>' : ""}
     <h3>Storage and refresh</h3><div class="card"><p>Saved data stays on this computer. Sign out to choose whether to keep an offline dashboard and a file index for faster next sign-in. Clear both choices to remove both copies.</p><p class="muted">Refresh loads deadlines first, then grades and files. Unchanged files reuse saved details. Unchanged revisions stay cached across days. Full refresh rechecks all file details. A failed refresh preserves the previous saved copy.</p><button class="outline-btn" id="full-refresh" ${loading ? "disabled" : ""}>Full refresh</button></div>
     <label class="row"><input id="motion-effects" type="checkbox" ${state.motion_effects ? "checked" : ""}/>Enable decorative ripple effects</label>
