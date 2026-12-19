@@ -7,7 +7,7 @@ import zipfile
 from urllib.parse import urlsplit
 
 ROOT=Path(__file__).resolve().parents[1]
-OUTPUT_FILES=('manifest.json','config.js','background.js','core.js','crawler.js','content.js',
+OUTPUT_FILES=('manifest.json','config.js','background.js','core.js','refresh-queue.js','crawler.js','content.js',
               'ui/index.html','ui/app.js','ui/app.css','ui/logo.png','ui/adapter.js','ui/extension-ui.js',
               'ui/search-synonyms.js','ui/contents-search.js')
 
@@ -22,7 +22,7 @@ def build(output, origin='https://shs.blackboardchina.cn'):
     output.mkdir(parents=True,exist_ok=True)
     extras=[path.relative_to(output).as_posix() for path in output.rglob('*') if path.is_file() and path.relative_to(output).as_posix() not in OUTPUT_FILES]
     if extras:raise ValueError('Output contains unrelated files; choose a new empty directory.')
-    for name in ('background.js','core.js','crawler.js','content.js'):
+    for name in ('background.js','core.js','refresh-queue.js','crawler.js','content.js'):
         shutil.copyfile(ROOT/'extension'/name,output/name)
     manifest=json.loads((ROOT/'extension/manifest.json').read_text())
     manifest['host_permissions']=[origin+'/*']

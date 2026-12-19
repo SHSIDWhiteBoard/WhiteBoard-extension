@@ -38,6 +38,7 @@ FILES = {'CHANGELOG.md': 'User-facing extension changes grouped by release.',
             'schema.',
  'crawler.js': 'Read-only browser crawler with incremental refresh, pagination, checkpoints, '
                'cancellation and file metadata.',
+ 'refresh-queue.js': 'Adaptive request limits, shared Blackboard retry pauses and live priority scheduling.',
  'content.js': 'Mounts WhiteBoard on supported school browsing routes and restores Original '
                'Blackboard on request or failure.',
  'adapter.js': 'Adapts the shared desktop UI request bridge to validated extension messages.',

@@ -3,36 +3,78 @@
 globalThis.WBCrawler = class {
   constructor(origin,remote){
     this.origin=origin;this.remote=remote;this.model={courses:[],deadlines:[],grades:[],nodes:[],cache:{}};this.settings={};
-    this.user='';this.controllers=new Set();this.cancelled=false;this.running=null;this.external=false;this.cache=new Map();this.pauseUntil=0;
+    this.user='';this.controllers=new Set();this.cancelled=false;this.running=null;this.external=false;this.cache=new Map();
+    this.queue=new WBRequestQueue(info=>this.requestPriority(info));
+    this.courseRanks=new Map();
+    this.focus={};
     this.notificationBaseline=null;
     this.job={id:'',busy:false,revision:0,stage:'authentication',message:'Checking Blackboard session…',percent:0,error:'',timings:{}};
   }
   check(){if(this.cancelled)throw Error('Refresh cancelled. Saved course links are kept.');}
   async sleep(ms){const end=Date.now()+ms;while(Date.now()<end){this.check();await new Promise(r=>setTimeout(r,Math.min(100,end-Date.now())));}}
-  cancel(){if(this.running||this.starting)this.cancelled=true;for(const controller of this.controllers)controller.abort();}
+  cancel(){
+    if(this.running||this.starting)this.cancelled=true;
+    this.queue.cancel();
+    for(const controller of this.controllers)controller.abort();
+  }
+  updateRanks(courses=this.model.courses){
+    const settings=this.settings,now=Date.now()/1000;
+    const filter=settings.custom_filters?.find(f=>f.id===settings.active_custom_filter);
+    const active=new Set(filter?.course_ids||[]),favorites=new Set(settings.favorite_courses||[]);
+    const days={'1w':7,'1m':30,'3m':90,'6m':180,'1y':365}[settings.inactivity];
+    const upcoming=new Set(this.model.deadlines.filter(d=>d.kind==='assignment'&&d.ts>=now&&d.ts<now+30*86400).map(d=>d.course_id));
+    this.courseRanks=new Map(courses.map(c=>{
+      const seen=this.model.cache[c.id]?.latest||c.activity;
+      const preferred=(filter||days)&&(!filter||active.has(c.id))&&(!days||!seen||seen>=now-days*86400);
+      const rank=preferred?1:favorites.has(c.id)?2:upcoming.has(c.id)||seen>now-30*86400?3:seen&&seen<WBCore.yearAgo()?5:4;
+      return [c.id,rank];
+    }));
+  }
+  requestPriority({kind,cid,iid}){
+    if(kind==='identity'||kind==='courses')return -50;
+    if(kind==='calendar')return -40;
+    if(kind==='sizes'||kind==='text')return 90;
+    const viewing=cid&&cid===this.focus.cid;
+    if(viewing&&iid&&iid===this.focus.iid)return -30;
+    const rank=viewing?0:(this.courseRanks.get(cid)??4);
+    return rank*10+(kind==='changes'?0:kind==='inventory'?2:kind==='grades'?8:1);
+  }
+  setFocus({cid,iid,assignment}={}){
+    if(assignment){
+      const item=this.model.deadlines.find(d=>d.id===assignment);
+      if(item){cid=item.course_id;iid=item.content_id;}
+    }
+    this.focus={cid:typeof cid==='string'?cid:'',iid:typeof iid==='string'?iid:'',assignment};
+  }
   expire(){
     this.job.auth_required=true;this.cancel();
     this.model={user:this.user,courses:[],nodes:[],deadlines:[],grades:[],cache:{}};
     this.settings={};this.cache.clear();this.notificationBaseline=null;
   }
-  async request(path,{json=true,cache=true,method='GET',headers={},metadata=false,textFile=false}={}){
+  async request(path,{json=true,cache=true,method='GET',headers={},metadata=false,textFile=false,kind}={}){
     const url=new URL(path,this.origin);
     if(url.origin!==this.origin||url.protocol!=='https:'||url.username||url.password)throw Error('Blocked a request outside the school origin.');
     const key=method+':'+url.href;
-    if(cache&&!metadata&&this.cache.has(key))return this.cache.get(key);
+    if(cache&&!metadata&&this.cache.has(key)){this.queue.metrics.cache_hits++;return this.cache.get(key);}
+    const info=this.queue.describe(url,textFile?'text':metadata?'sizes':kind);
     for(let attempt=0;attempt<3;attempt++){
-      this.check();if(Date.now()<this.pauseUntil){this.job.message='Blackboard requested a pause; you can keep browsing or cancel.';await this.sleep(this.pauseUntil-Date.now());}
+      this.check();
+      await this.queue.acquire(info);
+      const started=performance.now();let status=0;
       const controller=new AbortController();this.controllers.add(controller);const timer=setTimeout(()=>controller.abort(),25000);
       try{
+        this.check();
         const h={Accept:json?'application/json':'text/html,application/xhtml+xml','X-Requested-With':'XMLHttpRequest',...headers};
         for(const part of document.cookie.split(';')){const [name,...value]=part.trim().split('=');if(/xsrf/i.test(name))h['X-Blackboard-XSRF']=value.join('=');}
         const res=await fetch(url,{method,headers:h,credentials:'same-origin',mode:'same-origin',signal:controller.signal});
+        status=res.status;
         if(new URL(res.url||url).origin!==this.origin||/\/webapps\/login|\/auth-provider/.test(new URL(res.url||url).pathname)){
           await res.body?.cancel();const error=Error('Your Blackboard session expired. Sign in on Original Blackboard.');error.auth=true;throw error;
         }
         if([429,503].includes(res.status)){
           const raw=res.headers.get('retry-after');const parsed=raw!=null&&raw.trim()!==''&&Number.isFinite(Number(raw))?Math.max(0,Number(raw)):Math.max(0,(Date.parse(raw)-Date.now())/1000);
-          this.pauseUntil=Date.now()+1000*(Number.isFinite(parsed)?parsed:2**attempt+Math.random());await res.body?.cancel();
+          this.job.message='Blackboard requested a pause; you can keep browsing or cancel.';
+          this.queue.pause(1000*(Number.isFinite(parsed)?parsed:2**attempt+Math.random()));await res.body?.cancel();
           if(attempt<2)continue;return {status:res.status,data:null,text:''};
         }
         if(metadata){const row={status:res.status,headers:Object.fromEntries(['content-type','content-length','content-range','content-encoding'].map(k=>[k,res.headers.get(k)||'']))};await res.body?.cancel();return row;}
@@ -70,7 +112,10 @@ globalThis.WBCrawler = class {
         if(cache&&res.status===200&&(!json||data!==null)&&text.length<250000&&this.cache.size<256)this.cache.set(key,row);
         return row;
       }catch(error){this.check();if(error.auth)throw error;if(attempt===2)throw Error('Could not read a Blackboard response. Check the connection and retry.');await this.sleep(250*(attempt+1));}
-      finally{clearTimeout(timer);this.controllers.delete(controller);}
+      finally{
+        clearTimeout(timer);this.controllers.delete(controller);
+        this.queue.release(info,key,attempt,status,performance.now()-started);
+      }
     }
   }
   async identity(){
@@ -91,9 +136,11 @@ globalThis.WBCrawler = class {
     this.job.message='Ready';this.job.revision++;
   }
   async verify(){
-    try{
+    if(this.verifying)return this.verifying;
+    this.verifying=(async()=>{try{
       const user=await this.identity();if(String(user.id||user.uuid)!==this.user){const error=Error('The Blackboard account changed. Reload this page.');error.auth=true;throw error;}
-    }catch(error){if(error.auth)this.expire();throw error;}
+    }catch(error){if(error.auth)this.expire();throw error;}})().finally(()=>this.verifying=null);
+    return this.verifying;
   }
   validSaved(saved){
     return saved?.origin===this.origin&&saved.user===this.user&&saved.schema===1&&
@@ -139,7 +186,8 @@ globalThis.WBCrawler = class {
     this.check();
     if(!lease.acquired){this.external=true;return {...this.job,busy:true,message:'Another Blackboard tab is refreshing this account.'};}
     this.external=false;this.cache.clear();this.started=performance.now();
-    this.job={id:crypto.randomUUID(),busy:true,revision:this.job.revision+1,stage:'courses',kind:'refresh',message:'Loading courses…',percent:.05,error:'',timings:{}};
+    this.queue.resetMetrics();this.updateRanks();
+    this.job={id:crypto.randomUUID(),busy:true,revision:this.job.revision+1,stage:'courses',kind:'refresh',message:'Loading courses…',percent:.05,error:'',timings:{},metrics:this.queue.metrics};
     this.running=this.run(options).catch(error=>{
       this.job.error=error.message;this.job.auth_required=!!error.auth;
       if(error.auth)this.expire();
@@ -169,6 +217,7 @@ globalThis.WBCrawler = class {
         `/learn/api/v1/users/${u}/memberships?expand=course`,`/learn/api/public/v1/users/${u}/courses`, '/learn/api/v1/users/me/memberships?expand=course']);
       if(!membership?.complete)throw Error(membership?.reason||'Could not load courses.');
       const enrolled=WBCore.courseList(membership.items),cutoff=WBCore.yearAgo();
+      this.updateRanks(enrolled);
       this.stage('course_activity','Checking courses for material from the past year…',.1);
       const active=await this.parallel(enrolled,async course=>{
         let inv;
@@ -402,6 +451,11 @@ globalThis.WBCrawler = class {
     return result;
   }
   async action(path,body){
+    if(path==='/api/priority'){
+      this.setFocus(body);
+      if(this.external)await this.remote({type:'peer-priority',user:this.user,focus:this.focus});
+      return {ok:true};
+    }
     if(path==='/api/content/search-text'){
       // Only transfer cached text when Contents is searched. The query stays in the UI.
       if(this.job.auth_required)throw Error('Sign in to search saved content.');
@@ -468,7 +522,7 @@ globalThis.WBCrawler = class {
         const filter={id:crypto.randomUUID(),name:raw.name.trim().slice(0,120),course_ids};
         this.settings.custom_filters=[...(this.settings.custom_filters||[]),filter];this.settings.active_custom_filter=filter.id;
       }
-      this.settingsUpdated=Date.now();await this.save(true);return this.state();
+      this.updateRanks();this.settingsUpdated=Date.now();await this.save(true);return this.state();
     }
     if(path==='/api/assignments'){
       if(!Array.isArray(body.ids)||body.ids.length>10000)throw Error('Invalid assignment selection.');

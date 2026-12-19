@@ -55,6 +55,10 @@
     if(sender.id!==chrome.runtime.id)return;
     if(message.type==='lease-status'){reply({busy:engine?.user===message.user&&!!(engine?.running||engine?.starting)});return;}
     if(message.type==='peer-progress'){reply(engine?.user===message.user?engine.job:null);return;}
+    if(message.type==='peer-priority'){
+      if(engine?.user===message.user&&engine.running)engine.setFocus(message.focus);
+      reply(true);return;
+    }
     if(message.type==='show'){show().catch(()=>{});reply(true);return;}
     if(message.type!=='action')return;
     (async()=>{

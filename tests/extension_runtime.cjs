@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const {webcrypto} = require('node:crypto');
 const origin = 'https://school.example';
-const files = ['config','core','crawler','content','background','adapter','extension-ui'];
+const files = ['config','core','refresh-queue','crawler','content','background','adapter','extension-ui'];
 for (const name of files) new vm.Script(fs.readFileSync(`extension/${name}.js`, 'utf8'));
 
 async function main() {
@@ -103,8 +103,40 @@ async function main() {
 
   const context=vm.createContext({URL,URLSearchParams,performance,crypto:webcrypto,structuredClone,AbortController,setTimeout,clearTimeout,WB_CONFIG:{version:'test'}});
   vm.runInContext(fs.readFileSync('extension/core.js','utf8'),context);
+  vm.runInContext(fs.readFileSync('extension/refresh-queue.js','utf8'),context);
   vm.runInContext(fs.readFileSync('extension/crawler.js','utf8'),context);
   const Engine=context.WBCrawler, core=context.WBCore;
+  const priorities=new Engine(origin,async()=>({}));
+  priorities.model.courses=['filter','favorite','soon','other','view'].map(id=>({id}));
+  priorities.settings={active_custom_filter:'chosen',custom_filters:[{id:'chosen',course_ids:['filter']}],favorite_courses:['favorite']};
+  priorities.model.deadlines=[{kind:'assignment',id:'essay',course_id:'soon',content_id:'work',ts:Date.now()/1000+100}];
+  priorities.updateRanks();
+  const queue=priorities.queue, order=[];
+  queue.limit=1;
+  await queue.acquire({});
+  const pendingPriorities=['other','favorite','soon','filter','view'].map(cid=>{
+    const info={kind:'inventory',cid};
+    return queue.acquire(info).then(()=>{order.push(cid);queue.release(info,cid,0,200,800);});
+  });
+  await priorities.action('/api/priority',{cid:'view'});
+  queue.limit=1;
+  queue.release({},'start',0,200,1100);
+  await Promise.all(pendingPriorities);
+  assert.deepEqual(order,['view','filter','favorite','soon','other']);
+  await priorities.action('/api/priority',{assignment:'essay'});
+  assert(priorities.requestPriority({cid:'soon',iid:'work',kind:'details'})<priorities.requestPriority({cid:'soon',kind:'inventory'}));
+  const adaptive=new context.WBRequestQueue(()=>0);
+  const sampleRequest=async elapsed=>{await adaptive.acquire({});adaptive.release({kind:'inventory'},'list',0,200,elapsed);};
+  for(let i=0;i<50;i++)await sampleRequest(100);
+  assert.equal(adaptive.limit,10);
+  for(let i=0;i<25;i++)await sampleRequest(2000);
+  assert.equal(adaptive.limit,3);
+  adaptive.pause(60000);
+  const blocked=adaptive.acquire({});
+  adaptive.cancel();
+  await assert.rejects(blocked,/cancelled/);
+  assert.equal(adaptive.active,0);
+  console.log('Adaptive global request limits, cancellation and live course and assignment priority passed.');
   const boundary={model:{content_notifications:[{id:'exact',detected:now-week},{id:'older',detected:now-week-1}]}};
   assert(core.pruneNotifications(boundary,now));
   assert.deepEqual(Array.from(boundary.model.content_notifications,n=>n.id),['exact']);

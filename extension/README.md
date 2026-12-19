@@ -18,4 +18,5 @@ These guides describe maintained Git files. Generated builds, environments, cach
 | [extension-ui.js](extension-ui.js) | Browser-specific startup, sign-in fallback and settings around the shared WhiteBoard renderer. |
 | [manifest.json](manifest.json) | Manifest V3 permissions, school-origin matching, background worker and UI resource policy. |
 | [README.md](README.md) | Directory purpose, maintained-entry inventory, and usage instructions. |
+| [refresh-queue.js](refresh-queue.js) | Adaptive request limits, shared Blackboard retry pauses and live priority scheduling. |
 <!-- END DIRECTORY GUIDE -->

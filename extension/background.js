@@ -4,7 +4,7 @@ importScripts('config.js','core.js');
 const ORIGIN = WB_CONFIG.origin;
 const UI = chrome.runtime.getURL('ui/index.html');
 const UI_ROUTES = new Set(['/api/state','/api/session','/api/progress','/api/refresh','/api/cancel',
-  '/api/content','/api/content/search-text','/api/course','/api/settings','/api/assignments','/api/open','/api/storage','/api/notification',
+  '/api/content','/api/content/search-text','/api/priority','/api/course','/api/settings','/api/assignments','/api/open','/api/storage','/api/notification',
   '/api/storage/clear','/api/native','/api/ready','/api/download','/api/download/cancel']);
 let dbPromise;
 function database() {
@@ -137,10 +137,10 @@ async function dispatch(message,sender) {
     await chrome.storage.session.set({[key]:{tab:sender.tab.id}});
     return {acquired:true};
   });
-  if (message.type === 'peer-progress') {
+  if (message.type === 'peer-progress' || message.type === 'peer-priority') {
     const key='lease:'+keyFor(message.user), saved=(await chrome.storage.session.get(key))[key];
     if (saved?.tab && saved.tab !== sender.tab.id) {
-      try {return await chrome.tabs.sendMessage(saved.tab,{type:'peer-progress',user:message.user},{frameId:0});} catch {}
+      try {return await chrome.tabs.sendMessage(saved.tab,{type:message.type,user:message.user,focus:message.focus},{frameId:0});} catch {}
     }
     return null;
   }

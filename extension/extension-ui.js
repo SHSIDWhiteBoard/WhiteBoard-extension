@@ -46,6 +46,28 @@ document.addEventListener('click',event=>{
 },true);
 const desktopPaintChrome=paintChrome;
 paintChrome=function(){desktopPaintChrome();const logout=document.getElementById('logout');if(logout)logout.textContent='Original Blackboard / sign out';};
+// Send identifiers only. Navigation never supplies a request URL to the crawler.
+let lastPriority='';
+const dashboardPaintPage=paintPage;
+paintPage=function(){
+  dashboardPaintPage();
+  const focus={};
+  if(route.startsWith('/assignments/'))focus.assignment=decodeURIComponent(route.slice('/assignments/'.length));
+  else if(route.startsWith('/courses/'))focus.cid=decodeURIComponent(route.slice('/courses/'.length));
+  else if(route==='/contents'&&!contentsOnlySelected){
+    const key=contentsPath.at(-1);
+    if(key?.startsWith('course:'))focus.cid=key.slice(7);
+    else if(key){
+      const node=ensureContentIndex().byId.get(key);
+      if(node){focus.cid=node.course_id;focus.iid=node.source_id;}
+    }
+  }
+  const priority=JSON.stringify(focus);
+  if(priority!==lastPriority){
+    lastPriority=priority;
+    api('/api/priority',focus).catch(()=>{lastPriority='';});
+  }
+};
 async function extensionStart(){
   await boot();
   await api('/api/ready',{});
