@@ -12,6 +12,7 @@ import time
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 from build_extension import build
+from verify_extension import chromium_args
 
 SCHOOL = 'https://shs.blackboardchina.cn'
 UI = '#whiteboard-extension-root iframe'
@@ -79,39 +80,77 @@ def sign_in(page, args):
     return start
 
 
-def measure(page, start, label, timeout):
+def measure(page, start, label, timeout, links_only=False):
     ui = page.frame_locator(UI)
     print(label, 'waiting for dashboard after', round(time.monotonic()-start, 3), 'seconds', flush=True)
     page.locator(UI).first.wait_for(state='attached', timeout=timeout*1000)
     print(label, 'extension frame attached after', round(time.monotonic()-start, 3), 'seconds', flush=True)
     ui.locator('#shell').wait_for(timeout=max(1000, (timeout-time.monotonic()+start)*1000))
     frame = next(f for f in page.frames if f.url.startswith('chrome-extension://'))
+    # Browser performance.timeOrigin and the host clock use the same epoch.
+    # Keep the external polling measurements as a separate upper bound.
+    started_at = time.time() - (time.monotonic()-start)
     observed = {}
     previous = None
+    links_at_check = None
+    if not links_only:
+        # Observe the dashboard's first checked frame in the browser, before
+        # the next Python poll. Private URLs never leave this temporary page.
+        links_at_check = frame.evaluate_handle("""() => {
+            const read = () => JSON.stringify([
+                ...state.content_nodes.map(n => JSON.stringify([n.id,n.url])),
+                ...state.assignments.map(a => JSON.stringify([a.id,a.url,(a.attachments||[]).map(f=>f.url).sort()])),
+            ].sort());
+            let initial;
+            const observer = new PerformanceObserver(list => {
+                if (!list.getEntriesByName('whiteboard-checked').length) return;
+                observer.disconnect();
+                initial = read();
+            });
+            observer.observe({type:'mark', buffered:true});
+            return () => initial !== undefined && read() === initial;
+        }""")
+    checked_counts = None
     last_report = 0
     while time.monotonic()-start < timeout:
         data = frame.evaluate("""() => {
             const j = state.job || {};
+            const nav = performance.getEntriesByType('navigation')[0];
+            const marks = performance.getEntriesByType('mark').filter(m=>m.name.startsWith('whiteboard-'));
+            const frames = Object.fromEntries(marks.map(m=>[m.name.slice('whiteboard-'.length),
+                (performance.timeOrigin+m.startTime)/1000]));
             return {started: !!j.id, busy: !!(j.busy || loading), error: !!(jobError || j.error),
                 courses: state.courses.length, assignments: state.assignments.length, graded: state.graded.length,
                 assignment_urls: state.assignments.filter(a=>a.url).length,
                 grade_page_fallbacks: state.assignments.filter(a=>a.url?.includes('/myGrades?')).length,
+                assignment_wrappers: state.assignments.filter(a=>a.url?.includes('/displayIndividualContent?')).length,
+                missing_file_urls: state.content_nodes.filter(n=>n.kind==='file' && !n.url).length,
                 assignment_files: state.assignments.reduce((count,a)=>count+(a.attachments?.length||0),0),
                 links: state.content_nodes.length, files: state.content_nodes.filter(n=>n.kind==='file' && n.url).length,
                 pending: state.calendar.filter(e=>e.classification_pending).length,
                 indexed: state.files_indexed, incomplete: state.content_health.courses.length,
+                denied_folders: state.content_health.courses.reduce((sum,c)=>sum+
+                    c.failures.filter(f=>f.scope==='folder' && f.status===403).length,0),
                 grade_warning: !!state.errors.grades, calendar_warning: !!state.errors.calendar,
-                stage: j.stage, timings: j.timings, checked: !!j.links_checked, metrics: j.metrics,
-                stats: state.content_health.stats};
+                stage: j.stage, timings: j.timings, checked: !!j.links_checked, metrics: j.metrics, saves: j.writes || 0,
+                dashboard_dom_seconds: nav && +(nav.domInteractive/1000).toFixed(3),
+                frames, stats: state.content_health.stats};
         }""")
         elapsed = round(time.monotonic()-start, 3)
+        data['frames'] = {name: round(value-started_at, 3) for name, value in data['frames'].items()}
         for key, ready in [('dashboard', True), ('assignments', data['assignments']),
                            ('files', data['files']), ('checked', data['checked'])]:
             if ready:
                 observed.setdefault(key, elapsed)
         if data['error']:
             raise RuntimeError('Dashboard reported an error')
-        if data['started'] and not data['busy']:
+        if data['checked'] and checked_counts is None:
+            checked_counts = {k: data[k] for k in ('assignments', 'assignment_urls', 'files', 'missing_file_urls')}
+            print(label, 'link check visible after', elapsed, 'seconds,',
+                  data['assignment_urls'], 'assignment URLs,', data['files'], 'files,',
+                  data['grade_page_fallbacks'], 'grade-page fallbacks,',
+                  data['denied_folders'], 'denied folders', flush=True)
+        if data['started'] and (not data['busy'] or (links_only and data['checked'])) and 'checked' in data['frames']:
             break
         if previous != observed or elapsed-last_report >= 20:
             print(label, 'seconds', elapsed, data['stage'], data['courses'], 'courses',
@@ -121,11 +160,23 @@ def measure(page, start, label, timeout):
         page.wait_for_timeout(150)
     else:
         raise RuntimeError('Refresh exceeded the time limit')
-    print(label, 'observed seconds', json.dumps(observed), 'total', elapsed, flush=True)
+    print(label, 'observed seconds', json.dumps(observed), 'links only' if links_only else 'total', elapsed, flush=True)
+    print(label, 'first dashboard frames in seconds', json.dumps(data['frames']), flush=True)
+    protocol = page.evaluate("performance.getEntriesByType('navigation')[0]?.nextHopProtocol")
+    print(label, 'portal protocol', protocol if protocol in ('h2', 'h3', 'http/1.1') else 'unknown', flush=True)
     print(label, 'refresh', json.dumps(data), flush=True)
-    if (not data['checked'] or not data['indexed'] or not all(data[k] for k in ('courses','assignments','files','graded'))
+    if (not data['checked'] or not checked_counts or not all(data[k] for k in ('courses','assignments','files'))
+            or (not links_only and (not data['indexed'] or not data['graded']))
+            or checked_counts['assignment_urls'] != checked_counts['assignments'] or checked_counts['missing_file_urls']
+            or any(data[k] != value for k,value in checked_counts.items())
             or not frame.evaluate('state.assignments.filter(a=>a.auto_completed).every(a=>a.finished)')):
         raise RuntimeError('Missing dashboard results')
+    if links_at_check:
+        unchanged = links_at_check.evaluate('unchanged => unchanged()')
+        links_at_check.dispose()
+        if not unchanged:
+            raise RuntimeError('Visible destinations changed after link checks were marked complete')
+        print(label, 'all visible destinations matched at background completion.', flush=True)
     return frame
 
 
@@ -136,6 +187,8 @@ def main():
     parser.add_argument('--origin', default=SCHOOL)
     parser.add_argument('--timeout', type=int, default=480, help='Seconds per refresh, including page startup')
     parser.add_argument('--warm', action='store_true', help='Also time a new page load with the same verified account cache')
+    parser.add_argument('--low-memory', action='store_true', help='Use Chromium and V8 memory-saving modes')
+    parser.add_argument('--links-only', action='store_true', help='Stop at visible links and skip the remaining size probes')
     args = parser.parse_args()
     args.origin = args.origin.rstrip('/')
     with tempfile.TemporaryDirectory(prefix='whiteboard-extension-live-', ignore_cleanup_errors=True) as directory:
@@ -146,7 +199,7 @@ def main():
             # Playwright creates and cleans up a fresh temporary user data
             # directory. It is separate from the extension's build directory.
             ctx = p.chromium.launch_persistent_context('', channel='chromium', headless=True,
-                args=['--disable-gpu',f'--disable-extensions-except={extension}', f'--load-extension={extension}'])
+                args=chromium_args(extension,args.low_memory))
             try:
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
                 # Finish installing the unpacked extension before native login.
@@ -166,14 +219,22 @@ def main():
                 ctx.on('response', response)
                 start = sign_in(page, args)
                 print('Authenticated using a temporary browser profile.', flush=True)
-                frame = measure(page, start, 'first login', args.timeout)
+                frame = measure(page, start, 'first login', args.timeout, args.links_only)
                 print('HTTP status counts', dict(counts), flush=True)
                 if args.warm:
+                    if args.links_only:
+                        # Mirror leaving shortly after the links appear. Give
+                        # the owner time to finish its verified checkpoint.
+                        frame.evaluate("api('/api/cancel')")
+                        frame.wait_for_function("async () => !(await api('/api/progress')).busy", timeout=args.timeout*1000)
                     counts.clear()
                     start = time.monotonic()
                     page.reload(wait_until='domcontentloaded', timeout=60000)
-                    frame = measure(page, start, 'return visit', args.timeout)
+                    frame = measure(page, start, 'return visit', args.timeout, args.links_only)
                     print('HTTP status counts', dict(counts), flush=True)
+                if args.links_only:
+                    print('Live school link checks passed. Background work was not timed.', flush=True)
+                    return
                 for route in ['/assignments', '/calendar', '/grades', '/contents', '/settings']:
                     frame.locator('nav [data-go="'+route+'"]').click()
                     frame.wait_for_function("path => route === path && !!document.querySelector('#page-body')?.innerText.trim()", arg=route)
