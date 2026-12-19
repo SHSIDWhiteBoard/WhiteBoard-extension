@@ -238,7 +238,7 @@ globalThis.WBCrawler = class {
       try{row=await this.request(next,{kind,cache:kind!=='bulk'});}catch(error){if(error.auth||this.cancelled)throw error;return {items,complete:false,reason:'The connection failed or timed out while reading this section.'};}
       const list=WBCore.rows(row.data);
       if(row.status!==200||list===null)return {items,complete:false,status:row.status,reason:row.status===403?'Blackboard denied access to this section.':row.status===200?'Blackboard returned an unsupported listing response.':`Could not verify this section (HTTP ${row.status}).`};
-      for(const item of list){const id=String(item.id||item.columnId||item.item?.id||item.column?.id||item.courseId||item.course?.id||'');if(!id||ids.has(id))return {items,complete:false,reason:'The listing changed during refresh or contains unsupported items.'};ids.add(id);items.push(item);if(items.length>5000)return {items:items.slice(0,5000),complete:false,reason:'Course exceeds the 5,000-item limit.'};}
+      for(const item of list){const id=String(item.id||item.itemSourceId||item.columnId||item.item?.id||item.column?.id||item.courseId||item.course?.id||'');if(!id||ids.has(id))return {items,complete:false,reason:'The listing changed during refresh or contains unsupported items.'};ids.add(id);items.push(item);if(items.length>5000)return {items:items.slice(0,5000),complete:false,reason:'Course exceeds the 5,000-item limit.'};}
       if(onPage)onPage(list);
       next=row.data?.paging?.nextPage||row.data?.paging?.next||'';
     }return {items,complete:!next,reason:next?'The listing exceeds the pagination limit.':''};
@@ -318,30 +318,63 @@ globalThis.WBCrawler = class {
     const end=encodeURIComponent(new Date(Date.now()+366*86400000).toISOString());
     const paths=[
       `/learn/api/v1/calendars/dueDateCalendarItems?startDate=${start}&endDate=${end}`,
-      `/learn/api/v1/calendars/calendarItems?startDate=${start}&endDate=${end}`,
-      `/learn/api/public/v1/calendars/items?since=${start}&until=${end}`];
+      `/learn/api/v1/calendars/calendarItems?startDate=${start}&endDate=${end}`];
     // Read dates while memberships are on the wire. Only interpret course
     // names and IDs after this account's current enrollments are known.
     return paths.map(path=>this.request(path).catch(error=>({error})));
   }
   async calendars(courses,reads=this.calendarReads()){
-    const values=[];
+    const previous=this.model.deadlines,native=[],extra=[];
+    const publish=(keepSaved)=>{
+      // The public fallback can also return dates already supplied by the
+      // native feed. Prefer native rows and their richer launch metadata.
+      const dates=[...(keepSaved?previous:[]),...extra.flat(),...native.flat()];
+      const visible=dates.filter(item=>!this.excluded.has(item.course_id));
+      this.model.deadlines=[...new Map(visible.map(d=>[d.course_id+':'+d.id,d])).values()];
+      this.updateRanks(courses);
+      if(this.model.deadlines.some(d=>d.kind==='assignment'))this.markTime('first_assignment');
+      this.job.revision++;
+    };
+    let partial=false;
     await this.parallel(reads,async (pending,index)=>{
       const result=await pending;
       if(result.error){if(result.error.auth||this.cancelled)throw result.error;return;}
       if(result.status!==200||!WBCore.rows(result.data))return;
-      values[index]=WBCore.calendar(result.data,courses,this.origin);
-      const all=values.flat().filter(item=>!this.excluded.has(item.course_id));
-      // Keep the previous calendar until a useful response arrives. Merge in
-      // endpoint order regardless of the order the requests completed in.
-      if(!all.length&&values.filter(Boolean).length<reads.length)return;
-      this.model.deadlines=[...new Map(all.map(d=>[d.course_id+':'+d.id,d])).values()];
-      this.updateRanks(courses);
-      if(this.model.deadlines.some(d=>d.kind==='assignment'))this.markTime('first_assignment');
-      this.job.revision++;
-    },3);
-    if(!values.length)this.model.errors.calendar='Calendar could not be refreshed; previously saved dates are shown.';
-    else if(!values.flat().length)this.model.deadlines=[];
+      native[index]=WBCore.calendar(result.data,courses,this.origin);
+      if(native[index].length)publish(true);
+      const next=result.data?.paging?.nextPage||result.data?.paging?.next;
+      if(next){
+        const rest=await this.listing(next,page=>{
+          native[index].push(...WBCore.calendar(page,courses,this.origin));
+          publish(true);
+        },'calendar');
+        if(!rest.complete)partial=true;
+      }
+    },2);
+    // A native feed can contain both due dates and events. The public API
+    // rejects a single 552-day window, so fill gaps in overlapping windows
+    // shorter than its 16-week maximum. Boundary duplicates share one ID.
+    const haveDates=native[0]||native[1]?.some(d=>d.kind==='assignment');
+    const haveEvents=native[1]||native[0]?.some(d=>d.kind==='other'&&!d.classification_pending);
+    if(partial||!haveDates||!haveEvents){
+      const day=86400000,now=Date.now(),paths=[];
+      for(let from=-186;from<366;from+=111){
+        const since=encodeURIComponent(new Date(now+from*day).toISOString());
+        const until=encodeURIComponent(new Date(now+Math.min(366,from+111)*day).toISOString());
+        paths.push(`/learn/api/public/v1/calendars/items?since=${since}&until=${until}&limit=200`);
+      }
+      const complete=await this.parallel(paths,async(path,index)=>{
+        extra[index]=[];
+        const result=await this.listing(path,page=>{
+          extra[index].push(...WBCore.calendar(page,courses,this.origin));
+          if(page.length)publish(true);
+        },'calendar');
+        return result.complete;
+      },2);
+      partial=!complete.every(Boolean);
+    }
+    if(partial)this.model.errors.calendar='Some calendar dates could not be verified. Saved dates were retained.';
+    publish(partial);
     this.markTime('deadlines');
     this.job.revision++;
   }

@@ -117,11 +117,11 @@ globalThis.WBCore = (()=>{
     const iid=String(pick(raw,'contentId','content_id','courseContentId')||raw.dynamicCalendarItemProps?.contentId||'');
     const type=handler(raw),explicit=explicitURL(raw),ts=stamp(pick(raw,'startDate','start','dueDate','endDate','date'));
     const source=String(pick(raw,'type','itemType','calendarType','itemSourceType')||'');
-    const work=isWork(explicit,type)||/assignment|assessment|test|due.?date|GradableItem/i.test(source);
-    const event=/personal|event|calendarentry/i.test(source)||raw.userCreated===true;
+    const work=isWork(explicit,type)||/assignment|assessment|test|due.?date|GradableItem|GradebookColumn/i.test(source);
+    const event=/personal|event|calendarentry/i.test(source)||/^(Course|Institution|OfficeHours)$/i.test(source)||raw.userCreated===true;
     return {id:String(pick(raw,'id','itemId','uuid','itemSourceId')||cid+':'+title+':'+ts),course_id:cid,content_id:iid,title,ts,
       kind:work?'assignment':'other',classification_pending:!work&&!!cid&&!event,
-      column_id:work?String(pick(raw,'gradeColumnId','gradableItemId','itemSourceId')||''):'',
+      column_id:work?String(pick(raw,'gradeColumnId','gradableItemId','itemSourceId')||(/^GradebookColumn$/i.test(source)?raw.id:'')||''):'',
       handler:type,url:work?(iid||explicit?launch(origin,cid,iid,type,explicit):origin+'/webapps/bb-mygrades-BBLEARN/myGrades?course_id='+encodeURIComponent(cid)):safeURL(explicit,origin),
       status:/submitted|completed|graded/i.test(String(raw.status||''))?'submitted':'todo',description:textHTML(raw.description||raw.body),description_html:rawHTML(raw.description||raw.body),attachments:contentResources(raw,origin)};
   });}

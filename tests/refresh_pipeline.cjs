@@ -157,6 +157,49 @@ async function columnLinks(){
   console.log('Grade-column matches disambiguate names and recover verified Classic survey links.');
 }
 
+async function publicCalendar(){
+  const {e}=fixture(),course={id:'math',name:'Math'},dates=[];
+  const assignment={id:'column',type:'GradebookColumn',calendarId:'math',title:'Same title',start:iso(current+200)};
+  const event={id:'meeting',type:'Course',calendarId:'math',title:'Field trip',start:iso(current+100)};
+  e.excluded=new Set();e.model.errors={};
+  e.request=async path=>{
+    const u=new URL(path,origin);
+    if(!u.pathname.includes('/public/'))return {status:400};
+    if(u.searchParams.has('offset'))return json([event]);
+    const a=Date.parse(u.searchParams.get('since')),b=Date.parse(u.searchParams.get('until'));
+    dates.push([a,b]);
+    if(dates.length===1){
+      const row=json([assignment]);
+      row.data.paging={nextPage:path+'&offset=1'};
+      return row;
+    }
+    return json([assignment]);
+  };
+  await e.calendars([course]);
+  assert.equal(dates.length,5);
+  assert(dates.every(([a,b],i)=>b>a&&b-a<=112*86400000&&(!i||dates[i-1][1]===a)));
+  assert.equal(e.model.deadlines.length,2,'A date on two pages or boundaries appears once');
+  assert.equal(e.model.deadlines.find(d=>d.id==='column').column_id,'column');
+  assert.equal(e.model.deadlines.find(d=>d.id==='column').kind,'assignment');
+  assert(!e.model.deadlines.find(d=>d.id==='meeting').classification_pending);
+  assert(!e.model.errors.calendar);
+  e.request=async()=>({status:503});
+  await e.calendars([course]);
+  assert(e.model.errors.calendar);
+  assert.equal(e.model.deadlines.length,2,'Failed calendar windows cannot clear the saved dates');
+
+  const calls=[];
+  e.request=async p=>{
+    calls.push(p);
+    return p.includes('dueDateCalendarItems')?json([assignment,event]):{status:400};
+  };
+  e.model.errors={};
+  await e.calendars([course]);
+  assert.equal(calls.length,2,'A complete mixed native feed needs no public fallback');
+  assert(!e.model.errors.calendar);
+  console.log('Calendar fallback honors the public 16-week limit, pagination, date types, overlap and failures.');
+}
+
 async function pendingReads(){
   const {e,log}=fixture(),folder=gate(),arrived=gate();
   const rows=['one','two','three'].map(id=>({...content(id,'assignment'),parentId:'chapter'}));
@@ -488,6 +531,7 @@ async function upgrade(){
   await checkpoints();
   await textCheckpoint();
   await progressive();
+  await publicCalendar();
   await pendingReads();
   await columnLinks();
   await incremental();
