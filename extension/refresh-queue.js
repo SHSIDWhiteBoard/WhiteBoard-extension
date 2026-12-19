@@ -79,7 +79,9 @@ globalThis.WBRequestQueue = class {
     } else if (status<400 && status>0 && this.pauseUntil<=Date.now()) {
       this.slow=0;
       if (elapsed<450 || (this.limit<6 && elapsed<950)) {
-        if (++this.fast>=this.limit) {this.limit=Math.min(10,this.limit+1);this.fast=0;}
+        // Grow by one only after a full window of quick responses. File
+        // size probes also have their own lower ceiling in checkSizes().
+        if (++this.fast>=this.limit) {this.limit=Math.min(16,this.limit+1);this.fast=0;}
       } else this.fast=0;
     }
     metrics.limit=this.limit;

@@ -140,9 +140,17 @@ async function main() {
   assert(priorities.requestPriority({cid:'soon',iid:'work',kind:'details'})<priorities.requestPriority({cid:'soon',kind:'inventory'}));
   const adaptive=new context.WBRequestQueue(()=>0);
   const sampleRequest=async elapsed=>{await adaptive.acquire({});adaptive.release({kind:'inventory'},'list',0,200,elapsed);};
-  for(let i=0;i<50;i++)await sampleRequest(100);
-  assert.equal(adaptive.limit,10);
-  for(let i=0;i<25;i++)await sampleRequest(2000);
+  for(let i=0;i<50;i++)await sampleRequest(650);
+  assert.equal(adaptive.limit,6,'Moderate responses should keep the initial window');
+  for(let i=0;i<150;i++)await sampleRequest(100);
+  assert.equal(adaptive.limit,16);
+  const bursts=Array.from({length:40},(_,i)=>{
+    const info={kind:'inventory'};
+    return adaptive.acquire(info).then(()=>adaptive.release(info,'list'+i,0,200,600));
+  });
+  await Promise.all(bursts);
+  assert.equal(adaptive.metrics.peak,16,'All courses share the same upper bound');
+  for(let i=0;i<45;i++)await sampleRequest(2000);
   assert.equal(adaptive.limit,3);
   adaptive.pause(60000);
   const blocked=adaptive.acquire({});
