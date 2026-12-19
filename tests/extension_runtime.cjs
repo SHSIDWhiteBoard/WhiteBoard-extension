@@ -9,8 +9,6 @@ for (const name of files) new vm.Script(fs.readFileSync(`extension/${name}.js`, 
 
 async function main() {
   const stored = {}, opened = [], forwarded = [], focused = [], tabEvents = {};
-  let ready=true;
-  const updates=new Set();
   const chrome = {
     runtime: {id:'fixture', getURL:path=>`chrome-extension://fixture/${path}`, onMessage:{addListener(){}}},
     storage: {session: {
@@ -19,9 +17,8 @@ async function main() {
     }},
     tabs: {
       create:async value=>{opened.push(value);return {id:42};},
-      get:async id=>({id,windowId:7,index:3,url:origin+'/',status:ready?'complete':'loading'}),
-      onUpdated:{addListener:fn=>updates.add(fn),removeListener:fn=>updates.delete(fn)},
-      update:async (id,value)=>{if(value.url){assert.equal(stored['native:'+id],true);opened.push(value);}else focused.push(id);},
+      get:async id=>({id,windowId:7,index:3,url:origin+'/'}),
+      update:async (id,value)=>{assert(!value.url,'Native links must open without a second navigation');focused.push(id);},
       sendMessage:async (id,value)=>{forwarded.push(value);return {ok:true};},
       ...Object.fromEntries(['onRemoved','onActivated','onMoved','onDetached'].map(name=>[name,{addListener(fn){tabEvents[name]=fn;}}])),
     }, action:{onClicked:{addListener(){}}},
@@ -41,24 +38,24 @@ async function main() {
   for(const url of ['javascript:alert(1)','file:///secret','https://user:password@school.example','https://school.example/\nsecret'])
     await assert.rejects(worker.dispatch({type:'open',url},school));
   const url=origin+'/webapps/assignment/uploadAssignment?course_id=_1_1&content_id=_2_1#attempt';
+  // Simulate the new tab's document_start script sending its mode check
+  // while chrome.tabs.create still has not returned a tab ID.
+  let earlyMode;
+  const create=chrome.tabs.create;
+  chrome.tabs.create=async value=>{
+    const tab=await create(value);
+    earlyMode=worker.dispatch({type:'mode'},{...school,tab:{...tab,url},url});
+    return tab;
+  };
   await worker.dispatch({type:'open',url},school);
-  assert.equal(opened[1].url,url);
+  chrome.tabs.create=create;
+  assert.equal(await earlyMode,true);
+  assert.equal(opened.length,1);
+  assert.equal(opened[0].url,url);
   assert.equal(opened[0].index,4);assert.equal(opened[0].windowId,7);
-  assert.equal(opened[0].active,false);assert.equal(opened[1].active,true);
+  assert.equal(opened[0].active,true);
   assert.equal(stored['returnToWhiteBoard:42'],1);
-  assert.equal(updates.size,0);
-  ready=false;
-  const opening=worker.dispatch({type:'open',url},school);
-  await new Promise(done=>setImmediate(done));
-  assert.equal(opened.length,3,'Wait for about:blank before navigating the new tab');
-  for(const update of updates)update(77,{status:'complete'});
-  for(const update of updates)update(42,{status:'loading'});
-  assert.equal(updates.size,1);
-  ready=true;
-  for(const update of updates)update(42,{status:'complete'});
-  await opening;
-  assert.equal(opened[3].url,url);
-  assert.equal(updates.size,0,'Native tab listeners are removed when navigation starts');
+  assert.equal(await worker.dispatch({type:'mode'},school),false);
   const flushTabs=()=>vm.runInContext('tabQueue',worker);
   tabEvents.onActivated({tabId:42,windowId:7});await flushTabs();
   tabEvents.onRemoved(42,{windowId:7,isWindowClosing:false});await flushTabs();

@@ -67,24 +67,6 @@ chrome.tabs.onRemoved.addListener((tabId,info)=>{
     } catch { /* The original WhiteBoard tab may have closed or navigated away. */ }
   });
 });
-// Updating the URL before Chrome commits the initial about:blank can abort
-// the destination navigation. Subscribe first so a fast load is not missed.
-function blankTabReady(tabId) {
-  return new Promise((resolve,reject)=>{
-    function finish(error) {
-      clearTimeout(timer);
-      chrome.tabs.onUpdated.removeListener(updated);
-      if(error)reject(error);else resolve();
-    }
-    function updated(id,change) {
-      if(id===tabId&&change.status==='complete')finish();
-    }
-    // A browser that omits the event can still navigate after this grace period.
-    const timer=setTimeout(finish,5000);
-    chrome.tabs.onUpdated.addListener(updated);
-    chrome.tabs.get(tabId).then(tab=>{if(tab.status==='complete')finish();},finish);
-  });
-}
 async function dispatch(message,sender) {
   if (!message || JSON.stringify(message).length > 40 * 1024 * 1024) throw Error('Invalid message size.');
   if (message.type === 'ui' && ui(sender)) {
@@ -129,18 +111,23 @@ async function dispatch(message,sender) {
   if (message.type === 'open') {
     const url = new URL(message.url);
     if (!['https:','http:'].includes(url.protocol) || url.username || url.password || /[\x00-\x1f\\]/.test(message.url)) throw Error('Invalid link.');
-    // Register the native-only tab BEFORE navigating so its content script cannot
-    // replace the destination. Keep the exact URL and fragment intact.
-    const source = await chrome.tabs.get(sender.tab.id);
-    const tab = await chrome.tabs.create({url:'about:blank',active:false,
-      windowId:source.windowId,index:source.index+1});
-    await serializeTabs(()=>chrome.storage.session.set({['native:'+tab.id]:true,['returnToWhiteBoard:'+tab.id]:source.id}));
-    await blankTabReady(tab.id);
-    await chrome.tabs.update(tab.id,{url:url.href,active:true});
-    return {ok:true};
+    // Open the exact destination in a single navigation. A content script
+    // can ask for its mode before tabs.create resolves. Serialize that check
+    // behind registration so it cannot start a second dashboard.
+    return serializeTabs(async()=>{
+      const source=await chrome.tabs.get(sender.tab.id);
+      const tab=await chrome.tabs.create({url:url.href,active:true,
+        windowId:source.windowId,index:source.index+1});
+      await chrome.storage.session.set({['native:'+tab.id]:true,['returnToWhiteBoard:'+tab.id]:source.id});
+      return {ok:true};
+    });
   }
-  if (message.type === 'mode') return (await chrome.storage.session.get('native:'+sender.tab.id))['native:'+sender.tab.id] || false;
-  if (message.type === 'mode-set') {await chrome.storage.session.set({['native:'+sender.tab.id]:!!message.native});return true;}
+  if (message.type === 'mode') return serializeTabs(async()=>
+    (await chrome.storage.session.get('native:'+sender.tab.id))['native:'+sender.tab.id] || false);
+  if (message.type === 'mode-set') return serializeTabs(async()=>{
+    await chrome.storage.session.set({['native:'+sender.tab.id]:!!message.native});
+    return true;
+  });
   if (message.type === 'lease' || message.type === 'release') return serialize(async()=>{
     const key='lease:'+keyFor(message.user), saved=(await chrome.storage.session.get(key))[key];
     if (message.type === 'release') {
