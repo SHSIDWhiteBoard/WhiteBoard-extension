@@ -206,7 +206,7 @@ def main():
             assert ui.locator('.assignment-table').count()==2
             completed.locator('.assignment-name').first.click()
             ui.locator('.assignment-back').click()
-            assert completed.is_visible()
+            completed.wait_for()
             print('Two assignment lists, combined search, deadline colors, sorting and detail navigation passed.',flush=True)
             for route in ['/assignments','/calendar','/grades','/contents','/settings','/home']:
                 ui.locator('nav [data-go="'+route+'"]').click();assert ui.locator('#page-body').inner_text().strip()

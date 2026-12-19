@@ -9,6 +9,8 @@ for (const name of files) new vm.Script(fs.readFileSync(`extension/${name}.js`, 
 
 async function main() {
   const stored = {}, opened = [], forwarded = [], focused = [], tabEvents = {};
+  let ready=true;
+  const updates=new Set();
   const chrome = {
     runtime: {id:'fixture', getURL:path=>`chrome-extension://fixture/${path}`, onMessage:{addListener(){}}},
     storage: {session: {
@@ -17,13 +19,14 @@ async function main() {
     }},
     tabs: {
       create:async value=>{opened.push(value);return {id:42};},
-      get:async id=>({id,windowId:7,index:3,url:origin+'/'}),
+      get:async id=>({id,windowId:7,index:3,url:origin+'/',status:ready?'complete':'loading'}),
+      onUpdated:{addListener:fn=>updates.add(fn),removeListener:fn=>updates.delete(fn)},
       update:async (id,value)=>{if(value.url){assert.equal(stored['native:'+id],true);opened.push(value);}else focused.push(id);},
       sendMessage:async (id,value)=>{forwarded.push(value);return {ok:true};},
       ...Object.fromEntries(['onRemoved','onActivated','onMoved','onDetached'].map(name=>[name,{addListener(fn){tabEvents[name]=fn;}}])),
     }, action:{onClicked:{addListener(){}}},
   };
-  const worker = vm.createContext({chrome, URL, WB_CONFIG:{origin}, importScripts(){}});
+  const worker = vm.createContext({chrome, URL, setTimeout, clearTimeout, WB_CONFIG:{origin}, importScripts(){}});
   vm.runInContext(fs.readFileSync('extension/core.js','utf8'),worker);
   vm.runInContext(fs.readFileSync('extension/background.js','utf8'),worker);
   const school = {id:'fixture',tab:{id:1,url:origin+'/'},url:origin+'/',frameId:0};
@@ -43,6 +46,19 @@ async function main() {
   assert.equal(opened[0].index,4);assert.equal(opened[0].windowId,7);
   assert.equal(opened[0].active,false);assert.equal(opened[1].active,true);
   assert.equal(stored['returnToWhiteBoard:42'],1);
+  assert.equal(updates.size,0);
+  ready=false;
+  const opening=worker.dispatch({type:'open',url},school);
+  await new Promise(done=>setImmediate(done));
+  assert.equal(opened.length,3,'Wait for about:blank before navigating the new tab');
+  for(const update of updates)update(77,{status:'complete'});
+  for(const update of updates)update(42,{status:'loading'});
+  assert.equal(updates.size,1);
+  ready=true;
+  for(const update of updates)update(42,{status:'complete'});
+  await opening;
+  assert.equal(opened[3].url,url);
+  assert.equal(updates.size,0,'Native tab listeners are removed when navigation starts');
   const flushTabs=()=>vm.runInContext('tabQueue',worker);
   tabEvents.onActivated({tabId:42,windowId:7});await flushTabs();
   tabEvents.onRemoved(42,{windowId:7,isWindowClosing:false});await flushTabs();

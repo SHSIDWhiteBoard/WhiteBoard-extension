@@ -67,6 +67,24 @@ chrome.tabs.onRemoved.addListener((tabId,info)=>{
     } catch { /* The original WhiteBoard tab may have closed or navigated away. */ }
   });
 });
+// Updating the URL before Chrome commits the initial about:blank can abort
+// the destination navigation. Subscribe first so a fast load is not missed.
+function blankTabReady(tabId) {
+  return new Promise((resolve,reject)=>{
+    function finish(error) {
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(updated);
+      if(error)reject(error);else resolve();
+    }
+    function updated(id,change) {
+      if(id===tabId&&change.status==='complete')finish();
+    }
+    // A browser that omits the event can still navigate after this grace period.
+    const timer=setTimeout(finish,5000);
+    chrome.tabs.onUpdated.addListener(updated);
+    chrome.tabs.get(tabId).then(tab=>{if(tab.status==='complete')finish();},finish);
+  });
+}
 async function dispatch(message,sender) {
   if (!message || JSON.stringify(message).length > 40 * 1024 * 1024) throw Error('Invalid message size.');
   if (message.type === 'ui' && ui(sender)) {
@@ -117,6 +135,7 @@ async function dispatch(message,sender) {
     const tab = await chrome.tabs.create({url:'about:blank',active:false,
       windowId:source.windowId,index:source.index+1});
     await serializeTabs(()=>chrome.storage.session.set({['native:'+tab.id]:true,['returnToWhiteBoard:'+tab.id]:source.id}));
+    await blankTabReady(tab.id);
     await chrome.tabs.update(tab.id,{url:url.href,active:true});
     return {ok:true};
   }
