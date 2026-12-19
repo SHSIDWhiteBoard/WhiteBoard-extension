@@ -86,13 +86,13 @@ def describe(path):
         return 'Directory purpose, maintained-entry inventory, and usage instructions.'
     if name == '__init__.py':
         return 'Package initialization and public imports.'
+    if name in FILES:
+        return FILES[name]
     if path.parts[0] == 'tests' or name.startswith('test_'):
         return 'Regression checks for ' + path.stem.removeprefix('test_').replace('_', ' ') + '.'
     if name == 'incremental-refresh.md':
         return ('Investigation of Blackboard change detection capabilities.' if 'research' in path.parts
                 else 'Incremental refresh behavior, cache rules, and validation results.')
-    if name in FILES:
-        return FILES[name]
     if str(path).startswith('archive/original/app/'):
         return 'Historical ' + path.stem.strip('_').replace('_', ' ') + ' application component.'
     raise ValueError(f'Add a purpose for {path} to FILES in {__file__}')
