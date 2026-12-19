@@ -202,21 +202,41 @@ has to wait a day or a week to be checked again. Full refresh checks details
 again and revisits the individual folders. Retry failed courses limits work to
 the sections and grades needing attention.
 
-WhiteBoard verifies the signed-in account before displaying its saved links.
-It starts reading the calendar and course lists while the dashboard opens.
-New links appear as pages and courses arrive. Opening an assignment with
-missing instructions moves its lookup to the front of the waiting requests.
-When Blackboard puts links inside the instructions, WhiteBoard checks that
-description as part of link discovery. It also checks both the body and the
-description of folders and files. Grades, small text comparisons and file
-sizes can finish after the links appear.
+WhiteBoard prepares the interface while it checks the signed-in account.
+On the native login page, it can open the local database without reading any
+account data or form fields. The dashboard stays hidden until the signed-in
+account is verified. Calendar requests run alongside the enrollment check.
+WhiteBoard maps dates to the current courses and displays links as each page
+of the inventory arrives. Selecting an assignment with missing instructions
+moves its lookup to the front of the queue. The dashboard shows the result
+as soon as it arrives, even if the attachment list is still loading.
+
+Links in instructions count toward link discovery, as do links in the body
+and description of a folder or a file. WhiteBoard checks these fields before
+reporting that it has finished checking links. Grades, text comparisons and
+file sizes can finish in the background.
+
+A content ID takes priority when matching a calendar entry to an assignment.
+Blackboard sometimes returns only a grade column ID. WhiteBoard uses a unique
+match in that course before comparing titles. Classic tests, surveys and forum
+links use their native launch pages when Blackboard provides a matching
+content wrapper and identifying metadata. If a due date lacks a matching
+activity, **Open course grades** identifies the available destination.
 
 The crawler uses these sources together.
 
+- When a native calendar feed covers both events and deadlines, WhiteBoard
+  can use it directly. If either is missing, WhiteBoard requests the public
+  calendar in five adjacent ranges within Blackboard’s 16-week limit. It reads
+  additional pages and merges duplicate dates. Incomplete results preserve
+  saved dates and show a warning.
 - A course inventory includes descendants where Blackboard supports recursive
   reads. If a course rejects the recursive listing, WhiteBoard checks its root
   and follows accessible folders. It checks older branches too, since a folder
   timestamp can stay unchanged when a teacher adds a file inside it.
+  A direct folder access denial is reported once with the folder path. The
+  next refresh checks it again. Full refresh and Retry failed courses also
+  try the native listing for that folder.
 - On a return visit the crawler requests IDs, parent IDs, dates and handler
   information. It also requests changes with `modifiedCompare=greaterOrEqual`
   using the start of the previous successful scan in whole UTC seconds with
@@ -224,35 +244,51 @@ The crawler uses these sources together.
   edits sharing a timestamp at the boundary. The full set of IDs still catches
   moves, removals and old files newly made visible. Missing or unusable dates
   trigger another detail check. Failed checks keep the previous cutoff.
-- A native course listing can provide the download ID for many standalone
-  files. WhiteBoard matches the course, item, parent, handler and filename
-  before using it. In Classic Blackboard, a folder page can also list several
-  assignments' and documents' attachments at once. WhiteBoard reads the
-  attachment list in an inert template, separately from links in the body.
-  Missing or ambiguous matches fall back to the individual API.
+- For a large active course, WhiteBoard can start reading descriptions while
+  later inventory pages arrive. It checks document and assignment attachments
+  in parallel. One native listing can supply the download IDs for many files.
+  A single native file lookup can return both the description and the download
+  ID. WhiteBoard checks the course, item, parent, title, handler and filename.
+  In Classic Blackboard, a folder page can also list several assignments’
+  and documents’ attachments at once. WhiteBoard reads the attachment list
+  in an inert template, separately from links in the body. Missing or
+  ambiguous matches fall back to individual public API lookups.
 - The first refresh after upgrading an older index checks description fields
   that previous versions omitted. Recovering these links by itself creates
   no notifications. Later visits reuse unchanged, verified records.
 
 All school requests share a queue. It starts with six slots and adjusts
-between three and ten based on response times. A server retry pause applies
+between three and sixteen based on response times. A server retry pause applies
 to the whole queue. The browser can impose its own lower connection limit.
 Opening an assignment or course changes the order of waiting work immediately.
 Only one tab refreshes an account. Other tabs can forward a priority change
 and read the latest saved checkpoint.
 
-WhiteBoard batches completed courses into local saves and sends the dashboard
-only the courses whose links changed. Cancel stops waiting and active reads.
-Completed checkpoints remain available after a tab closes. An explicit cancel
-also attempts to save completed courses when the session and server allow it.
-A service-worker restart retains saved data and the active tab's ownership.
+WhiteBoard batches completed courses into local saves. During a refresh the
+dashboard receives updated courses and reuses unchanged instructions. It shows
+verified links, confirmed removals and access warnings together. Notifications
+wait for any pending text comparisons. On the first visit, WhiteBoard can
+save verified links while it reads text files. A restricted folder keeps
+its warning without blocking the other links in that course. An interrupted
+first visit resumes unfinished text reads without creating notifications.
 
-**Settings → Last refresh measurements** shows the first links, the time when
-link checks finished, the total time, request categories, peak concurrency and
-local saves. Times start at the extension refresh. Signing in and browser
-startup take additional time. Check **Contents → Refresh coverage needs
-attention** for inaccessible folders. A completed check can include a denial.
-File-size checks can take considerably longer on a first visit.
+Cancel stops both active and waiting requests. Completed checkpoints remain
+available after a tab closes. An explicit cancel also attempts to save
+completed courses when the session and server allow it. A service-worker
+restart retains saved data and the active tab's ownership.
+
+**Settings → Last refresh measurements** shows the first links, the time
+when checks finished, the first dashboard frame with the checked links,
+total time, request categories, peak concurrency and local saves. Times
+start at the extension refresh. Signing in and browser startup take
+additional time. Check **Contents → Refresh coverage needs attention** for
+inaccessible folders. A completed check can include an access denial.
+
+The first refresh can take longer to finish measuring file sizes. On an
+active tab, these checks wait for the dashboard to display the links. If
+the interface is still starting after three seconds, one size request can
+run at a time. After display, or in a hidden tab, up to ten can run within
+the shared limit. Browsing does not depend on file sizes.
 
 ### Activity stream and change detection
 
@@ -270,7 +306,7 @@ whose bytes change without a parent revision may require **Full refresh**.
 
 ```powershell
 python tools/build_extension.py
-node tests/extension_runtime.cjs
+python tools/test.py
 python tools/verify_extension.py
 ```
 
@@ -281,22 +317,37 @@ the background worker through the extension card's **service worker** link.
 The browser verifier requires Python Playwright and its Chromium binary. If they
 are not installed, run `python -m pip install playwright` and
 `python -m playwright install chromium`. It uses a disposable profile and a
-synthetic school server; it does not use your normal browser or school account.
+synthetic school server. It does not use your normal browser or school account.
+Both browser checks accept `--low-memory` to run a temporary Chromium process
+with memory-saving settings. The installed extension and the user's browser
+profile keep their existing settings.
 
-An explicit live, read-only test is available:
+Use a private two-line credentials file for the optional live, read-only test.
 
 ```powershell
 python tools/verify_extension_live.py --live --credentials credentials.txt --warm
 ```
 
-Its two-line credentials file is ignored by Git. The test allows the native
-login form submission in a temporary profile and blocks further writes.
+Git ignores `credentials.txt`. The test allows the native login form submission
+in a temporary profile and blocks further writes.
 The optional `--warm` flag also reloads the portal using the same account
-cache. The tool prints dashboard times from login or navigation alongside
-refresh times from the crawler. It reports
-aggregate counts rather than coursework or credentials. Do not commit that file
-or session data. Build outputs use an explicit file allowlist and contain no
-credentials, cookies, caches, Python runtime or desktop OAuth configuration.
+cache. The test times installation separately, then measures when the
+dashboard first shows assignments, files and the completed link check. The
+first run starts at the login form submission. The repeat run starts at page
+reload. The tool reports both the dashboard’s animation frame timings and the
+first time the test observed the data. Delays in the test process can make
+the latter measurement higher. The crawler's own measurements start when
+it takes ownership of the account refresh. The tool reports aggregate counts,
+status codes and times. Keep credentials and session data out of Git.
+Build outputs use an explicit file allowlist and contain no credentials,
+cookies, caches, Python runtime or desktop OAuth configuration.
+
+The full test compares the destinations visible when link checks finish with
+the final set after background tasks complete. The comparison stays in the
+temporary browser. Add `--links-only` for a shorter test that stops at the
+link check and skips that final comparison. With both `--warm` and
+`--links-only`, the test cancels the remaining work before reloading. This
+checks that saved links survive leaving the page before file sizes finish.
 
 To build for another installation, use
 `python tools/build_extension.py --origin https://your-school.example --output dist/School-extension`.
@@ -304,12 +355,31 @@ The manifest is restricted to that exact HTTPS origin. Blackboard variants may
 need additional parsing and route support; changing the origin alone is not a
 compatibility guarantee.
 
-## Validation recorded on December 6, 2026
+## Refresh timing and coverage
 
-The live school test loaded **42 courses, 157 assignments, 140 graded entries and
-3,205 content entries**. Sixteen courses reported incomplete sections; nine file
-sizes remained unknown. These counts reflect one account, not a completeness
-guarantee. Read access failures are surfaced, not interpreted as deletions.
+The unpacked extension was tested on the configured school site in a fresh
+headless Chromium profile with `--warm`. The first three times below use the
+dashboard's first animation frame with each result. The last row shows when
+the test observed the entire refresh finish. The first column starts at login
+submission and the second starts at page reload.
+
+| Visible milestone | First login | Page reload |
+| --- | ---: | ---: |
+| First file links | 1.75 s | 3.70 s |
+| First assignment entries | 1.99 s | 3.70 s |
+| Link checks finished | 9.40 s | 6.60 s |
+| Background work finished | 54.73 s | 7.23 s |
+
+On both visits, all indexed destinations at link completion matched those
+after background work finished. The return visit reused every indexed record.
+In a separate `--links-only --warm` run, the checks took 9.21 s and 4.77 s.
+The reload reused all records even after cancelling the background work.
+
+Ten seconds is a target. An earlier login took 10.06 s, and a slow server,
+larger account or busy browser can take longer. A completed check includes
+reported access denials. The test found inaccessible folders and deadlines
+without matching activity links. Every indexed file had a URL. The test did
+not open each destination, submit work or launch any assessment.
 
 The actual unpacked extension also passed a synthetic Chromium test covering
 HttpOnly session sharing, strict parent-page CSP, navigation/search, sizes,
@@ -317,4 +387,6 @@ incremental reuse, edited content, failed-scope retention, two-check removal,
 exact native links, Original Blackboard, multi-tab ownership, retry pauses,
 cancel/resume, worker and browser restart, account change, and signed-out fallback.
 Node regressions cover sender validation, unsafe link rejection and refresh
-lifecycle. Live testing did not submit coursework or run a test attempt.
+lifecycle. Additional checks cover request priority, whole-second changes,
+compact dashboard messages, incomplete folders, content in descriptions,
+attachment fallbacks and resuming from a checkpoint while sizes are pending.
