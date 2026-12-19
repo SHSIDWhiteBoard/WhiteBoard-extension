@@ -55,6 +55,12 @@ globalThis.WBCore = (()=>{
     }
     return links;
   }
+  function withDescriptions(item,source){
+    const body=rawHTML(source.body),description=rawHTML(source.description);
+    if(!body&&!description&&!(source.body&&typeof source.body==='object'&&Object.hasOwn(source.body,'rawText')))return item;
+    return {...item,body:rawHTML(item.body)||body,description:rawHTML(item.description)||description,
+      extraDescriptions:[...(item.extraDescriptions||[]),body,description].filter(Boolean),bodyChecked:true};
+  }
   // The native listing can include the exact public attachment identifier.
   // Its other contentDetail fields (including grade information) stay private
   // to the response. Never persist them or use a URL provided by that object.
@@ -74,19 +80,12 @@ globalThis.WBCore = (()=>{
       if(type==='resource/x-bb-asmt-survey-link'&&typeof column==='string'&&/^_\d+_\d+$/.test(column))
         merged.contentHandler.gradeColumnId=column;
     }
-    const body=rawHTML(native.body),description=rawHTML(native.description);
-    if(body||description||native.body&&typeof native.body==='object'&&Object.hasOwn(native.body,'rawText')){
-      merged.body=rawHTML(raw.body)||body;
-      merged.description=rawHTML(raw.description)||description;
-      merged.extraDescriptions=[body,description].filter(Boolean);
-      merged.bodyChecked=true;
-    }
     const file=native.contentDetail?.[type]?.file;
     if(type==='resource/x-bb-file'&&file?.fileName&&file.fileName===raw.contentHandler?.file?.fileName&&
         typeof file.existingFileReference==='string'&&/^_\d+_\d+$/.test(file.existingFileReference)){
       merged.bulkAttachment={id:file.existingFileReference,fileName:file.fileName};
     }
-    return merged;
+    return withDescriptions(merged,native);
   }
   function decodeName(url){try{return decodeURIComponent(new URL(url).pathname.split('/').pop());}catch{return '';}}
   function courseList(payload){return (rows(payload)||[]).map((raw,i)=>{
@@ -510,6 +509,6 @@ globalThis.WBCore = (()=>{
       content_health:{complete:!!model.files_indexed&&!failed.length,stats:{...model.stats,incomplete_courses:failed.length,unknown_sizes:allNodes.filter(n=>n.kind==='file'&&n.size==null).length},courses:failed},content_notice:job.busy?'Saved links remain available while Blackboard is checked for changes.':failed.length?'Some course sections could not be verified. Saved files were retained.':'',
       errors:model.errors||{},deadline_colors:palette,google:{signed_in:false,sync_enabled:false,status:''},build:{version:WB_CONFIG.version,revision:'extension-preview',platform:'Chrome extension'},job};
   }
-  return {pick,rows,safeURL,stamp,date,yearAgo,modified,handler,isWork,revision,textHTML,resources,bulkItem,folderAttachments,courseList,launch,calendar,node,attachment,grades,htmlGrades,gradePageComplete,gradePoints,courseScores,classify,contentFailures,contentSnapshot,contentChanges,legacyNoticeDetails,fileKey,notificationLifetime,pruneNotifications,presentation};
+  return {pick,rows,safeURL,stamp,date,yearAgo,modified,handler,isWork,revision,textHTML,resources,withDescriptions,bulkItem,folderAttachments,courseList,launch,calendar,node,attachment,grades,htmlGrades,gradePageComplete,gradePoints,courseScores,classify,contentFailures,contentSnapshot,contentChanges,legacyNoticeDetails,fileKey,notificationLifetime,pruneNotifications,presentation};
 })();
 if(typeof module!=='undefined')module.exports=WBCore;

@@ -176,6 +176,46 @@ async function progressive(){
   console.log('Calendar, slow course, foreground assignment, grades, file links and sizes progress independently.');
 }
 
+async function foregroundDuringBulk(){
+  for(const stale of [false,true]){
+    const {e}=fixture(),inventory=gate(),bulk=gate(),received=gate();
+    const task=content('lab','assignment'),other=content('notes','document');
+    const due={id:'due',courseId:'science',contentId:'lab',title:'Lab',type:'assignment',start:iso(current+3000)};
+    e.firstList=async()=>({complete:true,items:[{id:'science',name:'Science'}]});
+    e.courseGrades=async()=>[];
+    e.checkSizes=async()=>{};
+    let details=0;
+    e.request=async path=>{
+      const p=new URL(path,origin).pathname;
+      if(p.endsWith('/dueDateCalendarItems'))return json([due]);
+      if(p.includes('/calendars/')||p.endsWith('/attachments'))return json([]);
+      if(p.endsWith('/contents/lab')){
+        details++;
+        return {status:200,data:{...task,modified:iso(stale?current-1:current),body:'Opened instructions'}};
+      }
+      if(p.includes('/public/')){await inventory.wait;return json([task,other]);}
+      received.resolve();
+      await bulk.wait;
+      return json([task,other].map(row=>({...row,courseId:'science',
+        body:{rawText:stale?'Updated instructions':''}})));
+    };
+    await e.refresh();
+    await until(()=>e.model.deadlines.length,'Calendar was delayed');
+    e.setFocus({assignment:'due'});
+    await until(()=>e.state().assignments[0].description==='Opened instructions','First click did not load instructions');
+    inventory.resolve();
+    await received.wait;
+    assert.equal(e.state().assignments[0].description,'Opened instructions','Placeholder replaced an open assignment');
+    bulk.resolve();
+    await e.running;
+    assert.equal(details,1);
+    assert.equal(e.job.error,'');
+    assert.equal(e.state().assignments[0].description,stale?'Updated instructions':'Opened instructions');
+    assert(e.model.cache.science.records.lab.verified);
+  }
+  console.log('An open assignment retains its instructions through late inventories and discards obsolete click responses.');
+}
+
 async function columnLinks(){
   const {e}=fixture(),course={id:'class',name:'Class'};
   const classWork=(id,gradeColumnId)=>({...content(id,'assignment'),title:'Quiz',body:'Task '+id,
@@ -740,6 +780,7 @@ async function upgrade(){
   await cancelledText();
   await displayPriority();
   await progressive();
+  await foregroundDuringBulk();
   await publicCalendar();
   await pendingReads();
   await columnLinks();

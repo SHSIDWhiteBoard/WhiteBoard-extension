@@ -803,6 +803,10 @@ globalThis.WBCrawler = class {
       if(this.reusable(item,record))continue;
       const parent=WBCore.node(item,cid,this.origin);
       this.prepared?.set(item,parent);
+      // A selected assignment may already have its full instructions. An
+      // inventory placeholder must not turn the open page back into a spinner.
+      if(parent.kind==='assignment'&&!parent.description_html&&!parent.attachments.length&&
+         this.previews?.get(cid)?.get(iid)?.some(n=>n.description_html||n.attachments?.length))continue;
       const nodes=this.linkNodes(parent,[]);
       if(parent.kind==='file'&&nodes[0]===parent)nodes.shift();
       if(nodes.length)this.preview(cid,iid,nodes);
@@ -997,8 +1001,9 @@ globalThis.WBCrawler = class {
       const file=/x-bb-file/.test(WBCore.handler(item))||item.fileName;
       const work=WBCore.isWork(item.url,WBCore.handler(item));
       let verified=true;
-      if(!item.title||((folder||work||file||/x-bb-document/.test(WBCore.handler(item)))&&
-            !item.bodyChecked&&item.body==null&&item.description==null)){
+      const needsDetail=!item.title||((folder||work||file||/x-bb-document/.test(WBCore.handler(item)))&&
+        !item.bodyChecked&&item.body==null&&item.description==null);
+      if(needsDetail||work&&this.detailRequests?.has(cid+':'+iid)){
         let detail,reason='Item details could not be read.';
         try{detail=await this.itemDetail(cid,iid);}
         catch(error){if(error.auth||this.cancelled)throw error;reason='The connection failed or timed out while reading item details.';}
@@ -1006,11 +1011,13 @@ globalThis.WBCrawler = class {
           // A click may have prefetched the item before this inventory. Do not
           // label that body as the new revision if another edit intervened.
           if(rev&&WBCore.revision(detail.data)&&!this.sameRevision(detail.data,rev)){
-            verified=false;reason='This item changed while Blackboard was loading it.';
-          }
-          item={...item,...detail.data};
-        }else if(!item.title||detail?.status!==404||previous?.fileDescription?.description_html||
-          previous?.nodes?.some(n=>n.folder_link||n.description_html))verified=false;
+            if(needsDetail){verified=false;reason='This item changed while Blackboard was loading it.';}
+          }else if(needsDetail)item={...item,...detail.data};
+          // A bulk read and a selected public item can supply different
+          // description fields. Preserve all links for the same revision.
+          else item=WBCore.withDescriptions(item,detail.data);
+        }else if(needsDetail&&(!item.title||detail?.status!==404||previous?.fileDescription?.description_html||
+          previous?.nodes?.some(n=>n.folder_link||n.description_html)))verified=false;
         if(!verified){
           complete=false;
           failures.push({item_id:iid,scope:'details',reason,status:detail?.status});
