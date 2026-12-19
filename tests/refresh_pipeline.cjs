@@ -566,6 +566,9 @@ async function checkpoints(){
 
 async function textCheckpoint(){
   const {e,writes}=fixture(),text=gate(),sizes=gate();
+  const removed=WBCore.node(content('removed','document'),'math',origin);
+  e.model.nodes=[removed];
+  e.model.cache.math={complete:true,records:{removed:{missing:1,nodes:[removed]}}};
   e.firstList=async()=>({complete:true,items:[{id:'math',name:'Math'}]});
   e.request=async path=>{
     const p=new URL(path,origin).pathname;
@@ -579,7 +582,12 @@ async function textCheckpoint(){
   e.checkSizes=()=>sizes.wait;
   await e.refresh();
   await until(()=>e.job.links_checked&&writes.length,'Link checkpoint did not run');
-  assert(e.state().content_nodes.some(n=>n.name==='readme.txt'));
+  const visible=e.state();
+  assert(visible.content_nodes.some(n=>n.name==='readme.txt'));
+  assert(!visible.content_nodes.some(n=>n.source_id==='removed'),'Confirmed removals must be visible at link completion');
+  assert(e.visibleModel().cache.math.records.notes.verified);
+  assert(writes.at(-1).value.model.cache.math.records.removed,'The saved comparison waits for text');
+  assert(!writes.at(-1).value.model.cache.math.records.notes);
   assert(!writes.at(-1).value.model.baseline_ready);
   text.resolve();
   await until(()=>writes.at(-1).value.model.baseline_ready,'A slow size probe held up the notification baseline');
@@ -595,6 +603,40 @@ async function textCheckpoint(){
   await e.running;
   assert.equal(e.job.error,'');
   console.log('Link and text checkpoints survive closing a tab before file sizes finish.');
+}
+
+async function cancelledText(){
+  const {e}=fixture(),block=gate();
+  e.firstList=async()=>({complete:true,items:[{id:'math',name:'Math'}]});
+  const folder={...content('blocked','folder'),hasChildren:true,body:''};
+  e.request=async path=>{
+    const p=new URL(path,origin).pathname;
+    if(p.includes('/calendars/'))return json([]);
+    if(p.endsWith('/contents'))return json([folder,{...content('notes','document'),body:'Notes'}]);
+    if(p.endsWith('/attachments'))return json([{id:'plain',fileName:'readme.txt'}]);
+    return {status:403};
+  };
+  e.courseGrades=async()=>[];
+  e.captureTextFiles=async()=>{await block.wait;return [];};
+  e.checkSizes=async()=>{};
+  await e.refresh();
+  await until(()=>e.job.links_checked,'Link checks waited on a slow text file');
+  const visible=e.state();
+  assert.equal(visible.content_health.stats.incomplete_courses,1);
+  assert.equal(visible.content_health.courses[0].failures[0].status,403);
+  assert(visible.content_nodes.some(n=>n.name==='readme.txt'));
+  assert(!e.model.cache.math);
+  await e.action('/api/cancel',{});
+  block.resolve();
+  await e.running;
+  assert.match(e.job.error,/cancelled/);
+  assert(!e.model.cache.math);
+  assert.equal(e.readyCourses.size,0);
+  const reverted=e.state(visible.content_token);
+  assert.deepEqual(reverted.content_courses,['math']);
+  assert.equal(reverted.content_count,0);
+  assert.equal(reverted.content_health.stats.incomplete_courses,0);
+  console.log('Link completion includes access warnings. Cancellation undoes unpublished text comparisons.');
 }
 
 async function upgrade(){
@@ -629,6 +671,7 @@ async function upgrade(){
   await upgrade();
   await checkpoints();
   await textCheckpoint();
+  await cancelledText();
   await progressive();
   await publicCalendar();
   await pendingReads();

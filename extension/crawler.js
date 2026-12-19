@@ -100,7 +100,7 @@ globalThis.WBCrawler = class {
     this.job.auth_required=true;this.cancel();
     this.model={user:this.user,courses:[],nodes:[],deadlines:[],grades:[],cache:{}};
     this.settings={};this.cache.clear();this.notificationBaseline=null;this.resetContentVersion();
-    this.previews?.clear();this.pendingCourses?.clear();this.detailRequests?.clear();this.focus={};
+    this.previews?.clear();this.readyCourses?.clear();this.pendingCourses?.clear();this.detailRequests?.clear();this.focus={};
   }
   async request(path,{json=true,cache=true,method='GET',headers={},metadata=false,textFile=false,kind}={}){
     const url=new URL(path,this.origin);
@@ -390,7 +390,8 @@ globalThis.WBCrawler = class {
     this.inventories=new Map();this.excluded=new Set();
     this.lastWrite=this.started;this.forceCheckpoint=false;this.detailRequests=new Map();
     this.dirtyCourses=new Set();this.commits=0;this.savedCommits=0;
-    this.previews=new Map();this.prepared=new WeakMap();this.textTasks=[];this.pendingCourses=new Set();this.extraReads=new Set();
+    this.previews=new Map();this.readyCourses=new Map();
+    this.prepared=new WeakMap();this.textTasks=[];this.pendingCourses=new Set();this.extraReads=new Set();
     this.model.stats={reused:0,added:0,changed:0,removed:0,pending_removal:0};
     const previous=this.model.courses;
     let courses=previous,calendarRequests;
@@ -501,6 +502,8 @@ globalThis.WBCrawler = class {
       this.pendingCourses.clear();
       await Promise.all(this.extraReads);
       for(const cid of this.previews.keys())this.contentChanged(cid);
+      for(const cid of this.readyCourses.keys())this.contentChanged(cid);
+      this.readyCourses.clear();
       this.previews.clear();this.inventories.clear();this.detailRequests.clear();this.cache.clear();
       this.textTasks=null;this.prepared=null;
       await this.finishCheckpoints();
@@ -780,10 +783,15 @@ globalThis.WBCrawler = class {
     }
   }
   visibleModel(){
-    if(!this.previews?.size||this.job.auth_required)return this.model;
-    const nodes=this.model.nodes.filter(n=>!this.previews.get(n.course_id)?.has(n.source_id));
-    for(const course of this.previews.values())for(const group of course.values())nodes.push(...group);
-    return {...this.model,nodes};
+    if(this.job.auth_required||!this.previews?.size&&!this.readyCourses?.size)return this.model;
+    const nodes=this.model.nodes.filter(n=>!this.readyCourses?.has(n.course_id)&&!this.previews?.get(n.course_id)?.has(n.source_id));
+    for(const course of this.previews?.values()||[])for(const group of course.values())nodes.push(...group);
+    const cache={...this.model.cache};
+    for(const [cid,course] of this.readyCourses||[]){
+      cache[cid]=course;
+      for(const record of Object.values(course.records))nodes.push(...record.nodes);
+    }
+    return {...this.model,nodes,cache};
   }
   reusable(raw,previous,checkResources=true){
     const folder=raw.hasChildren||/folder|lesson/.test(WBCore.handler(raw))||previous?.nodes?.[0]?.kind==='folder';
@@ -1044,11 +1052,13 @@ globalThis.WBCrawler = class {
         else{records[iid]={...records[iid],missing};this.model.stats.pending_removal++;}
       }
     }else for(const [iid,prior] of Object.entries(old.records||{}))if(records[iid])records[iid].missing=prior.missing||0;
+    const result={records,complete,inventory_complete:inv.complete,latest:inv.latest,
+      recursive:inv.recursive,walkFolders:inv.walkFolders,emptyFolders:inv.emptyFolders,cursor:complete?inv.cursor:old.cursor,
+      reasons:[...new Set(failures.map(f=>f.reason))],failures:WBCore.contentFailures(cid,pathItems,old.records,failures),checked:Date.now()};
     const commit=()=>{
       this.check();
-      this.model.cache[cid]={records,complete,inventory_complete:inv.complete,latest:inv.latest,
-        recursive:inv.recursive,walkFolders:inv.walkFolders,emptyFolders:inv.emptyFolders,cursor:complete?inv.cursor:old.cursor,
-        reasons:[...new Set(failures.map(f=>f.reason))],failures:WBCore.contentFailures(cid,pathItems,old.records,failures),checked:Date.now()};
+      this.readyCourses?.delete(cid);
+      this.model.cache[cid]=result;
       this.model.nodes=this.model.nodes.filter(n=>n.course_id!==cid).concat(Object.values(records).flatMap(r=>r.nodes));
       if(changed.length||this.previews?.has(cid)||Object.keys(old.records).length!==Object.keys(records).length)this.contentChanged(cid);
       this.previews?.delete(cid);
@@ -1061,6 +1071,16 @@ globalThis.WBCrawler = class {
     // Publish direct links first. Only the verified cache participates in
     // notifications, so delayed text cannot turn one edit into two changes.
     if(!texts.length){commit();return;}
+    // Replace the whole course in the dashboard, including confirmed
+    // removals and access warnings. Leave the saved comparison untouched
+    // until all text is ready, or discard this view if the user cancels.
+    if(this.readyCourses){
+      this.readyCourses.set(cid,result);
+      this.previews.delete(cid);
+      this.pendingCourses.delete(cid);
+      this.contentChanged(cid);
+      this.job.revision++;
+    }
     let remaining=texts.length;
     const tasks=texts.map(record=>async()=>{
       record.textFiles=await this.captureTextFiles(record.nodes);
