@@ -39,6 +39,7 @@ FILES = {'CHANGELOG.md': 'User-facing extension changes grouped by release.',
  'crawler.js': 'Read-only browser crawler with incremental refresh, pagination, checkpoints, '
                'cancellation and file metadata.',
  'refresh-queue.js': 'Adaptive request limits, shared Blackboard retry pauses and live priority scheduling.',
+ 'refresh_pipeline.cjs': 'Checks progressive link updates, incremental inventory, bulk file discovery and fallback coverage.',
  'content.js': 'Mounts WhiteBoard on supported school browsing routes and restores Original '
                'Blackboard on request or failure.',
  'adapter.js': 'Adapts the shared desktop UI request bridge to validated extension messages.',
@@ -48,8 +49,8 @@ FILES = {'CHANGELOG.md': 'User-facing extension changes grouped by release.',
                        'source and shared frontend.',
  'verify_extension.py': 'Runs the actual MV3 extension in disposable Chromium against synthetic '
                         'school responses.',
- 'verify_extension_live.py': 'Opt-in read-only school smoke test in a temporary browser profile; '
-                             'prints aggregate results only.',
+ 'verify_extension_live.py': 'Opt-in, read-only school login and return-visit timing checks in a '
+                             'temporary browser profile with aggregate results only.',
  '.gitattributes': 'Git attributes controlling text handling and line endings.',
  '.gitignore': 'Excludes local credentials, generated output, environments, and caches from Git.',
  'app.js': 'Dashboard interaction, navigation, rendering, and settings behavior.',

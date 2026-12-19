@@ -45,7 +45,7 @@ version as well as changing their readable beta label.
 - Course colors, deadline colors, custom course filters and display preferences.
 - Local incremental caching, refresh/cancel, full refresh and retry failed courses.
   Existing links remain browsable while refreshed courses and sizes arrive.
-- One active crawl per account across tabs, with per-course saved checkpoints.
+- One active crawl per account across tabs, with batched local checkpoints.
 
 Home shows **Notifications** between the upcoming work and grades. The feed lists
 added, updated and removed course content compared with the saved data from your
@@ -175,8 +175,7 @@ a valid empty grade list. Failed grade requests retain that course's saved grade
 and do not block other courses. Use **Grades → Retry failed courses** to retry
 failed grades without repeating the whole crawl.
 
-Refresh rechecks course and folder inventories and reuses records with unchanged
-revisions. For line comparisons, WhiteBoard also reads small UTF-8 text files
+For line comparisons, WhiteBoard reads small UTF-8 text files
 hosted on the school site, including plain text, Markdown, CSV and common source
 files. It saves only complete text up to 64 KiB per file. The first successful
 read establishes a baseline. PDFs, Office documents, external files and larger
@@ -194,12 +193,78 @@ Files without usable revisions or with unverified
 attachment metadata still need additional requests. This is inventory comparison,
 not a server-provided change feed.
 
-The first full index can take several minutes. Keep a Blackboard tab open while
-it runs. Closing or navigating away stops that tab's requests; completed course
-checkpoints remain on disk for the next visit. Six courses load concurrently and
-up to eight file-size checks run at once. Server retry pauses are honored and
-can be cancelled. A service-worker restart retains saved data and active-tab
-ownership; it does not require a permanently running background worker.
+### How the refresh works
+
+A normal refresh checks **every enrollment on every visit**. It gives the
+assignment, folder or course you open first priority, followed by your current
+course filter, favorites, upcoming assignments and recent courses. No course
+has to wait a day or a week to be checked again. Full refresh checks details
+again and revisits the individual folders. Retry failed courses limits work to
+the sections and grades needing attention.
+
+WhiteBoard verifies the signed-in account before displaying its saved links.
+It starts reading the calendar and course lists while the dashboard opens.
+New links appear as pages and courses arrive. Opening an assignment with
+missing instructions moves its lookup to the front of the waiting requests.
+When Blackboard puts links inside the instructions, WhiteBoard checks that
+description as part of link discovery. It also checks both the body and the
+description of folders and files. Grades, small text comparisons and file
+sizes can finish after the links appear.
+
+The crawler uses these sources together.
+
+- A course inventory includes descendants where Blackboard supports recursive
+  reads. If a course rejects the recursive listing, WhiteBoard checks its root
+  and follows accessible folders. It checks older branches too, since a folder
+  timestamp can stay unchanged when a teacher adds a file inside it.
+- On a return visit the crawler requests IDs, parent IDs, dates and handler
+  information. It also requests changes with `modifiedCompare=greaterOrEqual`
+  using the start of the previous successful scan in whole UTC seconds with
+  one second of overlap. This covers edits during the earlier refresh and
+  edits sharing a timestamp at the boundary. The full set of IDs still catches
+  moves, removals and old files newly made visible. Missing or unusable dates
+  trigger another detail check. Failed checks keep the previous cutoff.
+- A native course listing can provide the download ID for many standalone
+  files. WhiteBoard matches the course, item, parent, handler and filename
+  before using it. In Classic Blackboard, a folder page can also list several
+  assignments' and documents' attachments at once. WhiteBoard reads the
+  attachment list in an inert template, separately from links in the body.
+  Missing or ambiguous matches fall back to the individual API.
+- The first refresh after upgrading an older index checks description fields
+  that previous versions omitted. Recovering these links by itself creates
+  no notifications. Later visits reuse unchanged, verified records.
+
+All school requests share a queue. It starts with six slots and adjusts
+between three and ten based on response times. A server retry pause applies
+to the whole queue. The browser can impose its own lower connection limit.
+Opening an assignment or course changes the order of waiting work immediately.
+Only one tab refreshes an account. Other tabs can forward a priority change
+and read the latest saved checkpoint.
+
+WhiteBoard batches completed courses into local saves and sends the dashboard
+only the courses whose links changed. Cancel stops waiting and active reads.
+Completed checkpoints remain available after a tab closes. An explicit cancel
+also attempts to save completed courses when the session and server allow it.
+A service-worker restart retains saved data and the active tab's ownership.
+
+**Settings → Last refresh measurements** shows the first links, the time when
+link checks finished, the total time, request categories, peak concurrency and
+local saves. Times start at the extension refresh. Signing in and browser
+startup take additional time. Check **Contents → Refresh coverage needs
+attention** for inaccessible folders. A completed check can include a denial.
+File-size checks can take considerably longer on a first visit.
+
+### Activity stream and change detection
+
+The [Learn API portal](https://developer.anthology.com/portal/displayApi/Learn)
+and [public API specification](https://devportal-docstore.s3.amazonaws.com/learn-swagger.json)
+document recursive content queries, timestamp filters and attachment listings.
+The specification checked for this implementation did not expose a complete
+student content-change feed. On the configured school site, read-only requests
+to the activity stream returned HTTP 405 and advertised POST. No stream POST
+was sent. WhiteBoard uses the content inventory and timestamp filters for
+coverage, including changes that may never appear in a stream. An attachment
+whose bytes change without a parent revision may require **Full refresh**.
 
 ## Develop and test
 
@@ -221,11 +286,14 @@ synthetic school server; it does not use your normal browser or school account.
 An explicit live, read-only test is available:
 
 ```powershell
-python tools/verify_extension_live.py --live --credentials credentials.txt
+python tools/verify_extension_live.py --live --credentials credentials.txt --warm
 ```
 
-Its two-line credentials file is ignored by Git. The test signs in only to a
-temporary browser profile, prohibits non-read requests after login, and prints
+Its two-line credentials file is ignored by Git. The test allows the native
+login form submission in a temporary profile and blocks further writes.
+The optional `--warm` flag also reloads the portal using the same account
+cache. The tool prints dashboard times from login or navigation alongside
+refresh times from the crawler. It reports
 aggregate counts rather than coursework or credentials. Do not commit that file
 or session data. Build outputs use an explicit file allowlist and contain no
 credentials, cookies, caches, Python runtime or desktop OAuth configuration.

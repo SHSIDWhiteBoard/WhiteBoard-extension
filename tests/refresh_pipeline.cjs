@@ -1,0 +1,379 @@
+/* Deterministic refresh tests. Gates stand in for slow school replies, so
+   these exercise the order of published results without wall-clock races. */
+const assert = require('node:assert/strict');
+globalThis.WB_CONFIG={version:'fixture'};
+globalThis.crypto ||= require('node:crypto').webcrypto;
+globalThis.DOMParser=class {
+  parseFromString(text){
+    // Rich HTML is tested by the real Chromium verifier.
+    assert(!text.includes('<'));
+    return {body:{textContent:text},querySelectorAll:()=>[]};
+  }
+};
+require('../extension/core.js');
+require('../extension/refresh-queue.js');
+require('../extension/crawler.js');
+const origin='https://school.example';
+const current=Math.floor(Date.now()/1000)-10;
+const iso=seconds=>new Date(seconds*1000).toISOString();
+const json=items=>({status:200,data:{results:items}});
+const content=(id,type='file',time=current)=>({id,title:id,modified:iso(time),
+  contentHandler:{id:'resource/x-bb-'+type}});
+function fixture(){
+  const writes=[],log=[];
+  const e=new WBCrawler(origin,async message=>{
+    log.push(message.type);
+    if(message.type==='save')writes.push(structuredClone(message));
+    return {acquired:true};
+  });
+  e.user='student';e.model.user=e.user;e.identity=async()=>({id:e.user});
+  e.started=performance.now();
+  e.model.stats={reused:0,added:0,changed:0,removed:0,pending_removal:0};
+  return {e,writes,log};
+}
+function gate(){
+  let resolve;
+  const wait=new Promise(done=>resolve=done);
+  return {resolve,wait};
+}
+async function until(test,label){
+  for(let n=0;n<100;n++){
+    if(test())return;
+    await new Promise(done=>setImmediate(done));
+  }
+  assert.fail(label);
+}
+
+async function progressive(){
+  const {e,writes,log}=fixture();
+  const slowCourse=gate(),slowCalendar=gate(),grades=gate(),sizes=gate(),requests=[];
+  const due={id:'due',courseId:'slow',contentId:'essay',title:'Essay',type:'assignment',
+    contentHandler:'resource/x-bb-assignment',startDate:iso(current+3000)};
+  e.request=async path=>{
+    const url=new URL(path,origin),p=url.pathname;
+    requests.push(p);
+    if(p.endsWith('/memberships'))return json(['slow','fast'].map(id=>({id,course:{id,name:id}})));
+    if(p.endsWith('/dueDateCalendarItems'))return json([due]);
+    if(p.endsWith('/calendarItems'))await slowCalendar.wait;
+    if(p.includes('/calendars/'))return json([]);
+    if(p.endsWith('/slow/contents')){await slowCourse.wait;return json([content('essay','assignment')]);}
+    if(p.endsWith('/fast/contents'))return json([{...content('guide'),body:''}]);
+    if(p.endsWith('/contents/essay'))return {status:200,data:{...content('essay','assignment'),body:'Start with Chapter 2'}};
+    if(p.endsWith('/guide/attachments'))return json([{id:'a',fileName:'Guide.pdf'}]);
+    if(p.endsWith('/essay/attachments'))return json([{id:'b',fileName:'Essay.pdf'}]);
+    throw Error('Unexpected request '+p);
+  };
+  e.courseGrades=async()=>{await grades.wait;return [];};
+  e.checkSizes=()=>sizes.wait;
+  await e.refresh();
+  await until(()=>e.model.cache.fast&&e.model.deadlines.length,'Fast links and due dates waited for another branch');
+  assert(e.state().content_nodes.some(n=>n.name==='Guide.pdf'&&n.url.endsWith('/a/download')));
+  assert.equal(e.state().assignments.length,1);
+  assert(!e.job.links_checked);
+  assert.equal(writes.length,0);
+  await e.action('/api/priority',{assignment:'due'});
+  await until(()=>e.state().assignments[0].description==='Start with Chapter 2','Selected assignment was not promoted');
+  assert.equal(e.model.cache.slow,undefined,'A preview must not become a saved record');
+  slowCourse.resolve();
+  await until(()=>e.model.cache.slow,'Slow course did not resolve');
+  assert(!e.job.links_checked,'Do not report all links checked before the last calendar reply');
+  slowCalendar.resolve();
+  await until(()=>e.job.links_checked,'Grades or sizes blocked link completion');
+  assert(e.job.busy);
+  assert(e.state().assignments[0].attachments.some(a=>a.url.endsWith('/b/download')));
+  assert.equal(requests.filter(p=>p.endsWith('/contents/essay')).length,1,'A click and crawl share one detail request');
+  assert.equal(e.state().content_notifications.length,0);
+  assert(e.job.timings.file_links>=e.job.timings.first_file);
+  sizes.resolve();grades.resolve();await e.running;
+  assert.equal(e.job.error,'');
+  assert(e.model.files_indexed);
+  assert(writes.length<=2);
+  assert.equal(log.at(-1),'release');
+  assert.equal(e.previews.size,0);
+  assert.equal(e.detailRequests.size,0);
+  console.log('Calendar, slow course, foreground assignment, grades, file links and sizes progress independently.');
+}
+
+async function pendingReads(){
+  const {e,log}=fixture(),folder=gate(),arrived=gate();
+  const rows=['one','two','three'].map(id=>({...content(id,'assignment'),parentId:'chapter'}));
+  e.firstList=async()=>({complete:true,items:[{id:'math',name:'Math'}]});
+  e.request=async path=>{
+    const p=new URL(path,origin).pathname;
+    if(p.includes('/calendars/'))return json([]);
+    if(p.endsWith('/contents'))return json(p.includes('/api/public/')?rows:[]);
+    if(p.endsWith('/listContent.jsp')){arrived.resolve();await folder.wait;return {status:403};}
+    return {status:403};
+  };
+  e.courseGrades=async()=>[];
+  await e.refresh();
+  await arrived.wait;
+  // Each detail fails before resolving attachments. The parallel folder read
+  // must still settle before cancel or completion gives up this tab's lease.
+  await new Promise(done=>setImmediate(done));
+  assert(e.job.busy);
+  assert(!log.includes('release'));
+  await e.action('/api/cancel',{});
+  folder.resolve();await e.running;
+  assert.match(e.job.error,/cancelled/);
+  assert(!e.model.cache.math);
+  assert.equal(log.at(-1),'release');
+
+  const {e:focus}=fixture();
+  focus.pendingCourses=new Set(['math']);focus.previews=new Map();
+  focus.model.deadlines=[{id:'due',course_id:'math',content_id:'work',kind:'assignment'}];
+  focus.focus={assignment:'due',cid:'math',iid:'work'};
+  focus.request=async()=>({status:200,data:{id:'work',courseId:'another',body:'Private'}});
+  await focus.prioritizeAssignment();
+  assert.equal(focus.previews.size,0);
+  console.log('Pending folder reads keep their lease and foreground details must match the selected course.');
+}
+
+async function incremental(){
+  const {e}=fixture(),course={id:'math',name:'Mathematics'};
+  const now=current;
+  const cached=(raw,name=raw.title)=>({revision:WBCore.revision(raw),verified:true,description_version:1,resource_version:1,
+    missing:0,nodes:[WBCore.node({...raw,title:name},course.id,origin)]});
+  const same=content('same','assignment'),normal=content('normal','assignment',now-300);
+  const old=content('moved','assignment',now-500);
+  const moved={...old,parentId:'unit'},backdated=content('backdated','assignment',now-3600);
+  const unknown={...content('invalid','assignment'),modified:'unknown'};
+  const changed={...content('changed','assignment',now+1),body:'New text'};
+  const records={same:cached(same,'Before'),normal:cached(normal),moved:cached(old),invalid:cached(unknown)};
+  e.model.cache.math={recursive:true,complete:true,records,cursor:now};
+  const rows=[same,normal,moved,backdated,unknown,changed];
+  const seen=[],details=[];
+  e.request=async path=>{
+    const url=new URL(path,origin),p=url.pathname,q=url.searchParams;
+    seen.push(url);
+    if(p.endsWith('/attachments'))return json([]);
+    if(p.includes('/contents/')){
+      const id=p.split('/').at(-1);details.push(id);
+      return {status:200,data:{...rows.find(r=>r.id===id),body:'Instructions'}};
+    }
+    if(p.includes('/api/v1/'))return json([]);
+    if(q.has('modified'))return json([{...same,title:'Edited within the same second',body:'Edited'},changed]);
+    return json(rows.map(({title,body,...minimal})=>minimal));
+  };
+  await e.course(course,false);
+  const delta=seen.find(u=>u.searchParams.has('modified'));
+  assert(delta);
+  assert.equal(delta.searchParams.get('modified'),iso(now-1));
+  assert.equal(delta.searchParams.get('modifiedCompare'),'greaterOrEqual');
+  assert(seen.some(u=>u.searchParams.get('fields')?.includes('parentId')));
+  assert.deepEqual(details.sort(),['backdated','invalid','moved']);
+  const refreshed=e.model.cache.math;
+  assert.equal(refreshed.records.same.nodes[0].name,'Edited within the same second');
+  assert.equal(refreshed.records.moved.nodes[0].parent_id,'math:unit');
+  assert.equal(refreshed.records.changed.nodes[0].description,'New text');
+  assert.equal(refreshed.records.invalid.revision,null);
+  assert.equal(e.model.stats.reused,1);
+  assert(Number.isInteger(refreshed.cursor)&&refreshed.cursor>now);
+  const cursor=refreshed.cursor;
+  e.request=async()=>({status:403});
+  await e.course(course,false);
+  assert(!e.model.cache.math.complete);
+  assert.equal(e.model.cache.math.cursor,cursor);
+  assert(Object.values(e.model.cache.math.records).every(entry=>!entry.missing));
+  console.log('Whole-second inclusive changes, moves, old additions, invalid dates and failed scopes passed.');
+}
+
+async function incompleteBoundary(){
+  const {e}=fixture(),course={id:'partial',name:'Partial'};
+  const edit=content('work','assignment',Math.floor(Date.now()/1000));
+  let reads=0;
+  const folder={...content('denied','folder'),hasChildren:true,body:''};
+  e.request=async path=>{
+    const p=new URL(path,origin).pathname;
+    if(p.endsWith('/contents'))return json([folder,{...edit,parentId:'root',body:'Version '+(++reads)}]);
+    if(p.endsWith('/attachments'))return json([]);
+    return {status:403};
+  };
+  await e.course(course,false);
+  const partial=e.model.cache.partial;
+  assert(!partial.complete);
+  assert.equal(partial.cursor,undefined);
+  assert(partial.records.work.boundaryEdit);
+  await e.course(course,false);
+  assert.equal(e.model.cache.partial.records.work.nodes[0].description,'Version 2');
+  assert(!e.model.cache.partial.complete);
+  console.log('Same-second edits are rechecked even in a course with no successful cursor.');
+}
+
+async function acknowledgeBetweenWrites(){
+  const {e,writes}=fixture();
+  const item={id:'new',detected:Date.now()};
+  e.model.content_notifications=[item];
+  e.running=Promise.resolve();
+  await e.action('/api/settings',{acknowledge_notifications:[item.id]});
+  const latest=writes.at(-1);
+  assert(!latest.settingsOnly);
+  assert.deepEqual(latest.value.model.content_notifications,[item]);
+  WBCore.pruneNotifications(latest.value);
+  assert.deepEqual(latest.value.settings.acknowledged_notifications,[item.id]);
+  console.log('Acknowledging a live notice commits its evidence with the read ID.');
+}
+
+async function bulkFiles(){
+  const {e}=fixture(),course={id:'math'};
+  const rows=['good','renamed','moved','other','malformed'].map(id=>({
+    ...content(id),contentHandler:{id:'resource/x-bb-file',file:{fileName:id+'.pdf'}}
+  }));
+  const detailFor=row=>({
+    courseId:row.id==='other'?'different':'math',id:row.id,title:row.title,parentId:row.id==='moved'?'another':'',
+    contentHandler:'resource/x-bb-file',body:{rawText:''},contentDetail:{
+      'resource/x-bb-file':{file:{fileName:row.id==='renamed'?'new.pdf':row.id+'.pdf',
+        existingFileReference:row.id==='malformed'?'../invalid':'_23_1',permanentUrl:'https://example.invalid/ignore'}}
+    }
+  });
+  const requested=[];
+  e.request=async path=>{
+    const p=new URL(path,origin).pathname;
+    requested.push(p);
+    if(p.endsWith('/contents'))return json(p.includes('/public/')?rows:rows.map(detailFor));
+    if(p.endsWith('/attachments'))return json([{id:'_55_1',fileName:p.split('/').at(-2)+'.pdf'}]);
+    return {status:200,data:rows.find(row=>p.endsWith('/'+row.id))};
+  };
+  await e.course(course,false);
+  assert.equal(e.queue.metrics.bulk_files,1);
+  assert.equal(requested.filter(p=>p.endsWith('/attachments')).length,4);
+  assert.equal(e.model.nodes.length,5);
+  assert(e.model.nodes.every(n=>n.url.startsWith(origin+'/learn/api/public/')&&n.kind==='file'));
+  assert(e.model.nodes.find(n=>n.source_id==='good').url.endsWith('/_23_1/download'));
+  assert(!JSON.stringify(e.model).includes('example.invalid'));
+  console.log('Bulk file IDs match the verified item, parent, handler, name and course or fall back individually.');
+}
+
+async function fallback(){
+  const {e}=fixture(),course={id:'math'},requests=[];
+  const root=content('root','folder'),unit={...content('week','folder'),parentId:'root'};
+  const doc={...content('lesson','document'),parentId:'week'};
+  e.request=async path=>{
+    const url=new URL(path,origin);
+    requests.push(url);
+    if(url.pathname.endsWith('/contents')){
+      if(url.searchParams.has('recursive'))return {status:403};
+      return json([root]);
+    }
+    if(url.pathname.endsWith('/root/children'))return json([unit,doc]);
+    assert.fail('Unneeded folder walk');
+  };
+  const inv=await e.inventory(course);
+  assert(inv.complete&&inv.walkFolders);
+  assert.deepEqual(inv.items.map(i=>i.id),['root','week','lesson']);
+  assert.equal(requests.length,3);
+  assert(requests.at(-1).searchParams.has('recursive'));
+  requests.length=0;
+  e.model.cache.math={records:{lesson:{revision:WBCore.revision(doc)}},walkFolders:true};
+  const repeat=await e.inventory(course);
+  assert(repeat.complete);assert.equal(requests.length,2);
+  assert(requests[0].pathname.endsWith('/contents'));
+  assert(requests[1].pathname.endsWith('/root/children'));
+  const {e:session}=fixture();
+  session.previews=new Map([['math',new Map([['private',[{name:'Private'}]]])]]);
+  session.pendingCourses=new Set(['math']);
+  session.expire();
+  assert.equal(session.state().content_nodes.length,0);
+  assert(!session.pendingCourses.size);
+  console.log('Recursive fallback, every-visit checks and clearing in-flight links on sign-out passed.');
+}
+
+async function checkpoints(){
+  const {e,writes}=fixture(),done=gate(),savedCourse={id:'saved',name:'Saved'},slow={id:'slow',name:'Slow'};
+  e.firstList=async()=>({complete:true,items:[savedCourse,slow]});
+  e.request=async path=>{
+    if(path.includes('/calendars/'))return json([]);
+    if(path.includes('/saved/contents'))return json([{...content('folder','folder'),body:'Instructions'}]);
+    if(path.includes('/slow/contents')){await done.wait;return json([content('pending')]);}
+    return json([]);
+  };
+  e.courseGrades=async()=>[];
+  const starting=e.state();
+  await e.refresh();
+  await until(()=>e.model.cache.saved,'First course did not finish before the slow request');
+  const visible=e.state(starting.content_token);
+  assert.deepEqual(visible.content_courses,['saved']);
+  assert.equal(visible.content_nodes.length,1);
+  assert.equal(visible.content_count,1);
+  const unchanged=e.state(visible.content_token);
+  assert.equal(unchanged.content_nodes.length,0);
+  assert.equal(unchanged.content_count,1);
+  const empty=e.state({key:'stale',revision:visible.content_token.revision});
+  assert.equal(empty.content_nodes.length,1,'Unknown versions require a full view');
+  await e.action('/api/cancel',{});
+  done.resolve();await e.running;
+  assert.match(e.job.error,/cancelled/);
+  assert.equal(writes.length,1);
+  const last=writes.at(-1).value;
+  assert.deepEqual(Object.keys(last.model.cache),['saved']);
+  assert(!last.model.files_indexed);
+  assert.equal(last.model.baseline_ready,false);
+  assert.equal(last.model.nodes.length,0,'The same node is not sent twice');
+  assert(last.model.nodesInCache);
+  const restart=fixture().e;
+  restart.remote=async()=>structuredClone(last);
+  await restart.initialize();
+  assert.equal(restart.notificationBaseline,null,'A cancelled first visit resumes without false notices');
+  assert.equal(restart.model.nodes[0],restart.model.cache.saved.records.folder.nodes[0]);
+  assert.equal(restart.state().content_nodes.length,1);
+  await e.action('/api/settings',{list_page_size:30});
+  assert.deepEqual(writes.at(-1).value.model.cache,{});
+  assert.equal(writes.at(-1).value.model.nodes.length,0);
+  const token=e.state().content_token;
+  e.expire();
+  assert.notEqual(e.state(token).content_token.key,token.key);
+  assert.equal(e.state(token).content_count,0);
+
+  const {e:peer}=fixture();
+  let loaded=0,identities=0,version=1;
+  peer.external=true;peer.identity=async()=>{identities++;return {id:'student'};};
+  peer.remote=async message=>{
+    if(message.type==='load'){loaded++;return structuredClone(last);}
+    if(message.type==='peer-progress')return {id:'owner',busy:true,writes:version};
+  };
+  for(let i=0;i<10;i++)await peer.progress();
+  assert.equal(identities,1);assert.equal(loaded,1);
+  version++;await peer.progress();
+  assert.equal(identities,2);assert.equal(loaded,2);
+  console.log('Compact snapshots, versioned updates, peer polling, cancellation and restart passed.');
+}
+
+async function upgrade(){
+  const {e}=fixture(),course={id:'math',name:'Math'};
+  const row={...content('essay','assignment'),description:'Recovered instructions'};
+  const node=WBCore.node({...row,description:undefined},course.id,origin);
+  const previous={revision:WBCore.revision(row),description_version:1,verified:true,nodes:[node]};
+  e.model.courses=[course];e.model.cache.math={complete:true,records:{essay:previous}};
+  e.notificationBaseline=WBCore.contentSnapshot(e.model,origin);
+  const paths=[];
+  e.request=async path=>{
+    paths.push(path);
+    const url=new URL(path,origin);
+    if(url.pathname.endsWith('/attachments')||url.searchParams.has('modified'))return json([]);
+    return json([row]);
+  };
+  await e.course(course,false);
+  assert(!paths[0].includes('fields='));
+  assert.equal(e.model.nodes[0].description,'Recovered instructions');
+  assert.equal(e.collectNotifications().length,0);
+  paths.length=0;
+  await e.course(course,false);
+  assert(paths.some(path=>path.includes('fields=')));
+  assert(!paths.some(path=>path.endsWith('/attachments')));
+  assert.equal(e.model.stats.reused,1);
+  e.model.cache.math.records.essay.nodes[0].name='Real edit';
+  assert.equal(e.collectNotifications().length,1);
+  console.log('Existing caches recover description fields once and then resume incremental comparisons.');
+}
+
+(async()=>{
+  await upgrade();
+  await checkpoints();
+  await progressive();
+  await pendingReads();
+  await incremental();
+  await incompleteBoundary();
+  await acknowledgeBetweenWrites();
+  await bulkFiles();
+  await fallback();
+})().catch(error=>{console.error(error);process.exitCode=1;});

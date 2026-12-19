@@ -130,15 +130,24 @@ const NAV = [
 
 async function loadState() {
   const generation = pollGen;
-  const next = await api("/api/state");
+  const previous = state;
+  const token = previous?.extension && previous.content_loaded && previous.content_token;
+  const next = await api("/api/state", token ? { content_token: token } : {});
   if (generation !== pollGen) return;
+  if (Array.isArray(next.content_courses) && token && next.content_token?.key === token.key) {
+    const changed = new Set(next.content_courses);
+    next.content_nodes = changed.size
+      ? previous.content_nodes.filter(node => !changed.has(node.course_id)).concat(next.content_nodes)
+      : previous.content_nodes;
+    delete next.content_courses;
+  }
   state = next;
   pageSize = state.page_size || 10;
   hideEvents = !!state.hide_calendar_events;
   contentsMode = state.contents_view_mode === 'columns' ? 'columns' : 'folder';
   jobError = (state.job && state.job.error) || "";
   if (needsLogin() && route !== "/login") { route = "/login"; location.hash = route; }
-  contentIndex = null;
+  if (state.content_nodes !== previous?.content_nodes) contentIndex = null;
   courseFilterCache = null;
   manualMarks = new Set((state.assignments || []).filter((item) => item.manual).map((item) => item.id));
   reapplyManualMarks();
@@ -179,8 +188,9 @@ async function boot() {
     state = { has_snapshot: false };
     jobError = error.message;
   }
-  // Resolve the saved session before any route can paint the cached dashboard.
-  if (!needsLogin()) await checkSchoolSession({ startup: true });
+  // The extension's content script has already checked the account to load this
+  // snapshot. Its refresh verifies again before starting school requests.
+  if (!needsLogin() && !state.extension) await checkSchoolSession({ startup: true });
   route = needsLogin() ? "/login" : "/home";
   setInterval(tickCountdowns, 1000);
   setInterval(checkSchoolSession, 60000);
@@ -922,15 +932,17 @@ async function pollJob() {
       log: job.log || [],
       counts: job.counts || null,
     };
-    const changedStage = job.revision > shownRevision;
+    const changedStage = job.busy && job.revision > shownRevision;
     if (changedStage) {
       shownRevision = job.revision; await loadState();
+      if (mine !== pollGen) return;
       if (!needsLogin() && route === "/login") { route = "/home"; location.hash = route; }
     }
     document.title = `WhiteBoard — ${loading.message}`;
     if (state.has_snapshot && document.getElementById("shell") && !changedStage) paintChrome(); else render();
     if (!job.busy) {
       await loadState();
+      if (mine !== pollGen) return;
       loading = null;
       busy = false;
       if (job.error) {
@@ -949,7 +961,8 @@ async function pollJob() {
       if (note && job.error) note.textContent = job.error;
       return;
     }
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    const interval = state.extension && !job.links_checked ? 250 : 500;
+    await new Promise((resolve) => setTimeout(resolve, interval));
   }
 }
 
@@ -1357,8 +1370,17 @@ function paintPage() {
     const width = bar.parentElement.getBoundingClientRect().width;
     if (meter && width) meter.value = bar.getBoundingClientRect().width / width * 100;
   });
+  const search = document.activeElement;
+  const activeSearch = search?.matches?.('#contents-search, #list-search') && body.contains(search);
   const banner = jobError ? `<div class="banner">${escapeHtml(jobError)}</div>` : "";
   body.innerHTML = banner + viewFor(route) + (logoutDialog ? `<div class="modal-back"><div class="modal" role="dialog" aria-modal="true"><h3>Sign out of WhiteBoard</h3><p>Your WhiteBoard school session and saved Google credentials will be removed. Your regular browser session is separate.</p><label class="row"><input id="keep-offline" type="checkbox" />Keep an offline dashboard on this computer</label><p class="muted">Anyone using this computer account can open an offline copy.</p><label class="row"><input id="keep-crawl-cache" type="checkbox" checked />Keep file index for faster next sign-in</label><p class="muted">Keeps file names, course-page content, links, and sizes locally for this school account. Used after signing in to the same account; grades and login credentials are not included. Clear both choices to remove saved dashboard and file data.</p><div class="row"><button class="text-btn" id="logout-cancel">Cancel</button><button class="fill-btn" id="logout-confirm">Sign out</button></div></div></div>` : "");
+  if (activeSearch) {
+    const next = document.getElementById(search.id);
+    if (next && next.dataset.key === search.dataset.key && next.value === search.value) {
+      next.replaceWith(search);
+      search.focus({preventScroll:true});
+    }
+  }
   if (route === '/contents' && pendingContentsFocus !== null) {
     const id = pendingContentsFocus;
     pendingContentsFocus = null;
@@ -2958,7 +2980,10 @@ function refreshMetricsView() {
   const job = state.job || {}, times = job.timings || {}, metrics = job.metrics || {};
   if (!Object.keys(times).length) return '';
   return `<details class="card"><summary>Last refresh measurements</summary>
-    <p>Deadlines ready: ${times.deadlines ?? '—'} s · Links ready: ${times.file_links ?? '—'} s · Total: ${times.complete ?? times.elapsed ?? '—'} s</p>
+    ${state.extension ? `<p>First assignment link ${times.first_assignment ?? '—'} s · First file link ${times.first_file ?? '—'} s</p>` : ''}
+    <p>Deadlines checked ${times.deadlines ?? '—'} s · Links checked ${times.file_links ?? '—'} s · Total ${times.complete ?? times.elapsed ?? '—'} s</p>
+    ${state.extension ? `<p>${job.writes || 0} local saves · Up to ${metrics.peak || 0} simultaneous requests · ${metrics.bulk_files || 0} files resolved in batches</p>
+      ${state.content_health?.courses?.length || state.errors?.calendar ? '<p>Some links could not be verified. See refresh coverage in Contents.</p>' : ''}` : ''}
     <p>${metrics.requests || 0} requests · ${metrics.cache_hits || 0} reused responses within this refresh. Request time below is cumulative across parallel requests, not wall-clock loading time.</p>
     ${Object.entries(metrics.classes || {}).map(([name,row]) => `<p>${escapeHtml(name.replaceAll('_',' '))}: ${row.requests} requests, ${row.retries} retries, ${row.failures} failed, ${row.repeated_urls} repeated, ${(row.elapsed_ms/1000).toFixed(2)} s</p>`).join('')}
   </details>`;

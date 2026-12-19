@@ -52,7 +52,11 @@ const dashboardPaintPage=paintPage;
 paintPage=function(){
   dashboardPaintPage();
   const focus={};
-  if(route.startsWith('/assignments/'))focus.assignment=decodeURIComponent(route.slice('/assignments/'.length));
+  if(route.startsWith('/assignments/')){
+    focus.assignment=decodeURIComponent(route.slice('/assignments/'.length));
+    const work=state.assignments.find(a=>a.id===focus.assignment);
+    if(work){focus.cid=work.course_id;focus.iid=work.content_id;}
+  }
   else if(route.startsWith('/courses/'))focus.cid=decodeURIComponent(route.slice('/courses/'.length));
   else if(route==='/contents'&&!contentsOnlySelected){
     const key=contentsPath.at(-1);
@@ -73,6 +77,8 @@ async function extensionStart(){
   await api('/api/ready',{});
   const job=await api('/api/progress');
   if(job.busy){beginLoading('refresh',job.message);pollJob();}
-  else if(!state.auth_required)refreshNow();
+  else if(!state.auth_required&&(state.job?.revision!==job.revision||state.job?.busy)){
+    await loadState();render();
+  }
 }
 extensionStart().catch(error=>{jobError=error.message;state={has_snapshot:false};render();api('/api/ready',{}).catch(()=>{});});

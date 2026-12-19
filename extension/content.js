@@ -1,7 +1,7 @@
 /* Mount on browsing routes only. Never remove the real Blackboard document. */
 (()=>{
   if(window.top!==window||location.origin!==WB_CONFIG.origin)return;
-  let root,frame,ready=false,timeout,shown=false,wanted=false,engine,originalOverflow,changed=[];
+  let root,frame,ready=false,timeout,delayed=false,shown=false,wanted=false,engine,originalOverflow,changed=[];
   const remote=async message=>{const result=await chrome.runtime.sendMessage(message);if(!result?.ok)throw Error(result?.error||'The extension was reloaded. Reload this Blackboard tab.');return result.value;};
   function supported(){
     const p=location.pathname;
@@ -28,8 +28,25 @@
     if(engine.job.auth_required){location.reload();return;}
     wanted=true;
     await remote({type:'mode-set',native:false});
+    if(delayed&&frame&&!ready){
+      delayed=false;frame.remove();frame=null;
+      root.querySelector('span').textContent='WhiteBoard · browser preview';
+    }
     if(!frame){frame=document.createElement('iframe');frame.src=chrome.runtime.getURL('ui/index.html');frame.title='WhiteBoard dashboard';frame.hidden=true;frame.style.cssText='width:100%;height:calc(100% - 38px);border:0;background:white;display:none;';root.append(frame);
-      timeout=setTimeout(()=>{if(!ready){frame.remove();frame=null;restore();root.querySelector('span').textContent='WhiteBoard could not start. Original Blackboard is available.';}},20000);
+      // Read school data while the dashboard's scripts and styles load. The
+      // frame joins this job, even if it has already finished by first paint.
+      engine.refresh({initial:true}).catch(error=>{
+        if(error.auth){wanted=false;restore();}
+        root.querySelector('span').textContent=error.message;
+      });
+      timeout=setTimeout(()=>{
+        if(ready||!wanted)return;
+        // The original page is still usable. Keep a late frame and the
+        // account's active refresh alive instead of discarding both.
+        delayed=true;
+        root.querySelector('span').textContent='WhiteBoard is still starting. Original Blackboard is available.';
+        root.querySelector('button').textContent='Retry WhiteBoard';
+      },20000);
     }else cover();
   }
   function toolbar(message='WhiteBoard · browser preview'){
@@ -47,7 +64,11 @@
       if(!supported()&&!force)return;
       toolbar();
       const candidate=new WBCrawler(WB_CONFIG.origin,remote);
-      try{await candidate.initialize();engine=candidate;const nativeOnly=await remote({type:'mode'});if((!nativeOnly||force)&&supported())await show();}
+      try{
+        const [,nativeOnly]=await Promise.all([candidate.initialize(),remote({type:'mode'})]);
+        engine=candidate;
+        if((!nativeOnly||force)&&supported())await show();
+      }
       catch(error){restore();root.querySelector('span').textContent=error.message;}
     })().finally(()=>starting=null);return starting;
   }
@@ -62,7 +83,11 @@
     if(message.type==='show'){show().catch(()=>{});reply(true);return;}
     if(message.type!=='action')return;
     (async()=>{
-      if(message.path==='/api/ready'){ready=true;clearTimeout(timeout);cover();return {ok:true};}
+      if(message.path==='/api/ready'){
+        ready=true;delayed=false;clearTimeout(timeout);
+        if(root)root.querySelector('span').textContent='WhiteBoard · browser preview';
+        cover();return {ok:true};
+      }
       if(message.path==='/api/native'){await native();return {ok:true};}
       if(!engine)throw Error('Sign in on Blackboard first.');
       try{return await engine.action(message.path,message.body||{});}

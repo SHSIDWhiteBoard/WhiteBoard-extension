@@ -16,7 +16,7 @@ ROOT=Path(__file__).resolve().parents[1]
 ORIGIN='https://school.example'
 
 def main():
-    with tempfile.TemporaryDirectory(prefix='whiteboard-mv3-test-') as directory:
+    with tempfile.TemporaryDirectory(prefix='whiteboard-mv3-test-',ignore_cleanup_errors=True) as directory:
         base=Path(directory);extension=build(base/'extension',ORIGIN)
         state={'user':'user-a','revision':'2026-12-01T00:00:00Z','name':'Practice.pdf','missing':False,'deny':False}
         description_html = """<h2>Writing instructions</h2><p>Explain your <strong>reasoning.</strong></p>
@@ -70,10 +70,26 @@ def main():
                 route.fulfill(status=206,headers={'Content-Type':'text/plain','Content-Range':f'bytes 0-{len(body)-1}/{len(body)}'},body=body);return
             elif path.endswith('/download'):
                 route.fulfill(status=206,headers={'Content-Type':'application/pdf','Content-Range':'bytes 0-0/2048','Content-Length':'1'},body='x');return
+            elif path.endswith('/listContent.jsp') and query.get('includeInActivityTracking')==['false'] and state.get('native_group'):
+                route.fulfill(content_type='text/html',body="""<ul id="content_listContainer">
+                    <li class="liItem" id="contentListItem:_batch_one"><div class="item"></div>
+                    <div class="details"><ul class="attachments"><li>
+                    <a href="/bbcswebdav/pid-1-rid-42_1/paper.pdf?download=1&amp;v=2">Paper.pdf</a>
+                    <a href="#menu"></a><a href="#more"></a></li></ul></div></li>
+                    <li class="liItem" id="contentListItem:_batch_empty"><div class="item"></div>
+                    <div class="details"><div class="vtbegenerated">Text only</div></div></li>
+                    <li class="liItem" id="contentListItem:_batch_unsafe"><div class="item"></div>
+                    <div class="details"><ul class="attachments"><li>
+                    <a href="https://unrelated.example/private">Untrusted destination</a></li></ul></div></li>
+                    </ul><script>window.fakeFolderExecuted=true</script>""")
+                return
             elif path.endswith('/attachments'):
                 if state.get('folder_errors') and '/_p_1/' in path:status=403;data={}
                 elif '/_n_1/' in path:data={'results':[{'id':'_text_1','fileName':'Example.txt'}]}
                 else:data={'results':[] if '/_a_1/' in path else [{'id':'_att_1','fileName':state['name']}]}
+            elif path.endswith('/contents/_link_file'):
+                data={'id':'_link_file','body':'<a href="/file-body.pdf">File body</a>',
+                      'description':{'rawText':'<a href="/file-note.pdf">File note</a>'}}
             elif path.endswith('/contents/_f_1'):
                 data={'id':'_f_1','description':{'rawText':folder_html}}
             elif path.endswith('/contents'):
@@ -88,6 +104,16 @@ def main():
                         values.append({'id':'_n_1','title':'New reading','modified':'2026-12-04T00:00:00Z' if state.get('edit') else '2026-12-03T00:00:00Z',
                                        'parentId':'_f_1' if state.get('edit') else '', 'contentHandler':{'id':'resource/x-bb-document'},'url':ORIGIN+'/reading',
                                        'body':'<p>Read chapter 1.</p><p>'+('Work in pairs.' if state.get('edit') else 'Work alone.')+'</p><p>Submit on Friday.</p>'})
+                    if state.get('link_probe') and '/_10_1/' in path:
+                        values[0]['description']='<a href="/extra-folder.pdf">Folder supplement</a>'
+                        values[1]['description']='<a href="/extra-assignment.pdf">Assignment supplement</a>'
+                        values.append({'id':'_link_file','title':'Primary file','parentId':'_f_1','modified':state['revision'],
+                                       'contentHandler':{'id':'resource/x-bb-file'}})
+                    if state.get('native_group') and '/_10_1/' in path:
+                        values.extend({'id':'_batch_'+suffix,'parentId':'_f_1','title':suffix,
+                            'modified':state['revision'],'contentHandler':{'id':'resource/x-bb-document'},
+                            'body':'<a href="/embedded.pdf">Extra download</a>'}
+                            for suffix in ['one','empty','unsafe','missing'])
                     data={'results':values}
             elif path.endswith('/children'):
                 if state.get('folder_errors') and '/_30_1/' not in path:
@@ -104,19 +130,23 @@ def main():
             route.fulfill(content_type='text/html',headers={'Content-Security-Policy':"default-src 'self'; script-src 'self'; frame-src 'self'; style-src 'self' 'unsafe-inline'"},body='<html><body><h1>Original Blackboard</h1><button id="native-submit">Native submission</button></body></html>')
         with sync_playwright() as p:
             def context():
-                ctx=p.chromium.launch_persistent_context(str(base/'profile'),channel='chromium',headless=True,args=[f'--disable-extensions-except={extension}',f'--load-extension={extension}'])
+                ctx=p.chromium.launch_persistent_context(str(base/'profile'),channel='chromium',headless=True,
+                    args=['--disable-gpu',f'--disable-extensions-except={extension}',f'--load-extension={extension}'])
+                # Finish installation before intercepting the worker's requests.
+                worker=(ctx.service_workers or [ctx.wait_for_event('serviceworker',timeout=90000)])[0]
+                assert worker.url.startswith('chrome-extension://') and worker.evaluate("typeof dispatch === 'function'")
                 ctx.route(ORIGIN+'/**',fixture)
                 ctx.add_cookies([{'name':'session','value':'fixture','domain':'school.example','path':'/','httpOnly':True,'secure':True}])
                 return ctx
-            ctx=context();page=ctx.new_page();page.on('pageerror',lambda e:errors.append(str(e)))
+            ctx=context();page=ctx.pages[0];page.on('pageerror',lambda e:errors.append(str(e)))
             page.goto(ORIGIN+'/webapps/portal/execute/tabs/tabAction')
             ui=page.frame_locator('#whiteboard-extension-root iframe')
-            ui.locator('#shell').wait_for(timeout=20000)
+            ui.locator('#shell').wait_for(timeout=45000)
             def frame():return next(f for f in page.frames if f.url.startswith('chrome-extension://'))
             def finished():
                 end=time.monotonic()+30
                 while time.monotonic()<end:
-                    if frame().evaluate("!!(state && state.files_indexed && !loading)"):return
+                    if frame().evaluate("!!(state?.job?.id && state.files_indexed && !loading && !state.job.busy)"):return
                     page.wait_for_timeout(100)
                 raise AssertionError(frame().evaluate('({loading,jobError,state})'))
             finished()
@@ -190,8 +220,8 @@ def main():
                 previous_path=frame().evaluate('contentsPath.slice()')
                 with ctx.expect_page() as opened:button.click()
                 native=opened.value
-                native.wait_for_url(ORIGIN+path+'?*')
                 native.locator('#native-submit').wait_for()
+                assert native.url.startswith(ORIGIN+path+'?')
                 assert parse_qs(urlsplit(native.url).query)==params
                 assert not native.locator('#whiteboard-extension-root iframe').count()
                 native.close();page.bring_to_front()
@@ -651,7 +681,8 @@ def main():
                     page.wait_for_timeout(25)
                 raise AssertionError('Expected active tab '+str(tab_id))
             with ctx.expect_page() as opened:ui.locator('[data-open]').first.click()
-            native=opened.value;native.wait_for_url('**/webapps/assignment/**');native.wait_for_load_state()
+            native=opened.value;native.locator('#native-submit').wait_for()
+            assert native.url.startswith(ORIGIN+'/webapps/assignment/uploadAssignment?')
             assert parse_qs(urlsplit(native.url).query,keep_blank_values=True)=={'content_id':['_a_1'],'course_id':['_10_1'],'group_id':[''],'mode':['view']}
             assert native.locator('#native-submit').is_visible();assert native.locator('#whiteboard-extension-root iframe').count()==0
             first_tab=worker.evaluate('()=>chrome.tabs.query({active:true,currentWindow:true}).then(t=>t[0])')
@@ -659,7 +690,8 @@ def main():
             # Each new link goes immediately beside WhiteBoard, even with older links open.
             page.bring_to_front()
             with ctx.expect_page() as opened_again:ui.locator('[data-open]').first.click()
-            newest=opened_again.value;newest.wait_for_url('**/webapps/assignment/**')
+            newest=opened_again.value;newest.locator('#native-submit').wait_for()
+            assert newest.url==native.url
             second_tab=worker.evaluate('()=>chrome.tabs.query({active:true,currentWindow:true}).then(t=>t[0])')
             assert second_tab['index']==source_tab['index']+1
             newest.close();wait_active(source_tab['id'])
@@ -685,9 +717,32 @@ def main():
             page.reload();ui.locator('#shell').wait_for();finished()
             assert frame().evaluate('state.user_name')=='Test Student'
             print('Service-worker restart and account-change detection passed.',flush=True)
-            ctx.close();state['user']='user-a';calls.clear();ctx=context();page=ctx.new_page();page.goto(ORIGIN+'/webapps/portal/execute/tabs/tabAction')
+            ctx.close();state['user']='user-a';calls.clear();ctx=context();page=ctx.pages[0];page.goto(ORIGIN+'/webapps/portal/execute/tabs/tabAction')
             ui=page.frame_locator('#whiteboard-extension-root iframe');ui.locator('#shell').wait_for();finished()
             assert not any(path.endswith('/attachments') for path,_,_ in calls),calls
+            # Keep the input alive while the scheduled refresh renders new links.
+            ui.locator('nav [data-go="/contents"]').click()
+            ui.locator('#contents-search').fill('supplement')
+            state['link_probe']=True
+            frame().evaluate('refreshNow(true)');finished()
+            assert frame().evaluate("document.activeElement?.id==='contents-search' && document.activeElement.value==='supplement'")
+            links=frame().evaluate('state.content_nodes.filter(n=>n.course_id==="_10_1").map(n=>n.url)')
+            for name in ('extra-folder.pdf','extra-assignment.pdf','file-body.pdf','file-note.pdf','rubric.pdf'):
+                assert ORIGIN+'/'+name in links,name
+            assert frame().evaluate('state.assignments.find(a=>a.id==="deadline").attachments.some(a=>a.url.endsWith("/extra-assignment.pdf"))')
+            assert frame().evaluate('state.content_nodes.some(n=>n.source_id==="_link_file"&&n.url.endsWith("/download"))')
+            assert frame().evaluate('state.job.timings.file_links <= state.job.timings.complete')
+            print('Links from folder, file and assignment descriptions, direct downloads and live search focus passed.',flush=True)
+            state['native_group']=True;calls.clear()
+            frame().evaluate('refreshNow()');finished()
+            assert frame().evaluate('state.job.metrics.folder_items')==2
+            assert frame().evaluate('state.content_nodes.some(n=>n.name==="Paper.pdf"&&n.url.endsWith("/paper.pdf?download=1&v=2"))')
+            assert frame().evaluate('state.content_nodes.filter(n=>n.url.endsWith("/embedded.pdf")).length')==4
+            assert not frame().evaluate('state.content_nodes.some(n=>n.url.includes("unrelated.example"))')
+            assert not page.evaluate('!!window.fakeFolderExecuted')
+            assert sorted(path.split('/')[-2] for path,_,_ in calls if path.endswith('/attachments') and '_batch_' in path)==['_batch_missing','_batch_unsafe']
+            assert len([path for path,_,_ in calls if path.endswith('/listContent.jsp')])==1
+            print('Inert folder attachment parsing, individual fallback and links in bodies passed.',flush=True)
             state['user']=None;page.reload();page.locator('#whiteboard-extension-root').wait_for()
             page.wait_for_function("()=>document.querySelector('#whiteboard-extension-root').textContent.includes('Sign in')")
             assert page.locator('#native-submit').is_visible();assert page.locator('#whiteboard-extension-root iframe').count()==0

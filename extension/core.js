@@ -17,12 +17,13 @@ globalThis.WBCore = (()=>{
   const date=ts=>ts?new Date(ts*1000).toLocaleString():'No date';
   const yearAgo=(now=Date.now())=>{const d=new Date(now);d.setUTCFullYear(d.getUTCFullYear()-1);return d.getTime()/1000;};
   const modified=raw=>Math.max(...['modified','modifiedDate','created','createdDate','lastUpdated'].map(k=>stamp(raw?.[k])));
-  const handler=raw=>String(typeof raw?.contentHandler==='object'?raw.contentHandler.id||'':raw?.contentHandler||'');
+  const handler=raw=>String(typeof raw?.contentHandler==='object'?raw.contentHandler?.id||'':raw?.contentHandler||'');
   const isWork=(url,type='')=>/assignment|assessment|asmt|forumlink|test-link/i.test(type)||/\/webapps\/(assignment|assessment)|\/assessment\/|\/discussionboard\//i.test(url||'');
-  const revision=raw=>raw.modified?[raw.modified,raw.parentId||'',raw.created||'',!!raw.hasChildren]:null;
+  const revision=raw=>stamp(raw.modified)?[raw.modified,raw.parentId||'',raw.created||'',!!raw.hasChildren]:null;
   const rawHTML=value=>String(typeof value==='object'?pick(value,'rawText','displayText','text')||'':value||'');
   function textHTML(value){
     const raw=rawHTML(value);
+    if(!raw)return '';
     const doc=new DOMParser().parseFromString(String(raw),'text/html');
     doc.querySelectorAll('script,style,template,noscript').forEach(n=>n.remove());
     doc.querySelectorAll('br,p,div,li').forEach(n=>n.append('\n'));
@@ -31,15 +32,50 @@ globalThis.WBCore = (()=>{
   function resources(value,origin,linksOnly=false){
     const raw=rawHTML(value);
     if(!raw)return [];
+    if(!raw.includes('<'))return [];
     const doc=new DOMParser().parseFromString(String(raw),'text/html'),seen=new Set(),found=[];
     for(const element of doc.querySelectorAll(linksOnly?'a[href]':'a[href],iframe[src],embed[src],object[data],video[src],audio[src],source[src],img[src]')){
       const target=(element.getAttribute('href')||element.getAttribute('src')||element.getAttribute('data')||'').trim();
-      if(linksOnly&&target.startsWith('#'))continue;
+      if(target.startsWith('#'))continue;
       const url=safeURL(target,origin);
       if(!url||seen.has(url))continue;seen.add(url);
       const name=element.textContent.trim()||element.getAttribute('title')?.trim()||element.getAttribute('alt')?.trim()||element.querySelector('img[alt]')?.alt.trim()||decodeName(url)||'Embedded resource';
       found.push({url,name});
     }return found;
+  }
+  function contentResources(raw,origin,linksOnly=false){
+    const links=[],seen=new Set(),parsed=new Set();
+    for(const value of [raw.body,raw.description,...(raw.extraDescriptions||[])]){
+      const html=rawHTML(value);
+      if(!html||parsed.has(html))continue;
+      parsed.add(html);
+      for(const link of resources(html,origin,linksOnly)){
+        if(!seen.has(link.url)){links.push(link);seen.add(link.url);}
+      }
+    }
+    return links;
+  }
+  // The native listing can include the exact public attachment identifier.
+  // Its other contentDetail fields (including grade information) stay private
+  // to the response. Never persist them or use a URL provided by that object.
+  function bulkItem(raw,native,cid){
+    const type=handler(raw);
+    if(!native||native.courseId!==cid||!raw.id||native.id!==raw.id||!type||handler(native)!==type||
+        (native.parentId||'')!==(raw.parentId||'')||(raw.title&&native.title!==raw.title))return null;
+    const merged={...raw,title:raw.title||native.title};
+    const body=rawHTML(native.body),description=rawHTML(native.description);
+    if(body||description||native.body&&typeof native.body==='object'&&Object.hasOwn(native.body,'rawText')){
+      merged.body=rawHTML(raw.body)||body;
+      merged.description=rawHTML(raw.description)||description;
+      merged.extraDescriptions=[body,description].filter(Boolean);
+      merged.bodyChecked=true;
+    }
+    const file=native.contentDetail?.[type]?.file;
+    if(type==='resource/x-bb-file'&&file?.fileName&&file.fileName===raw.contentHandler?.file?.fileName&&
+        typeof file.existingFileReference==='string'&&/^_\d+_\d+$/.test(file.existingFileReference)){
+      merged.bulkAttachment={id:file.existingFileReference,fileName:file.fileName};
+    }
+    return merged;
   }
   function decodeName(url){try{return decodeURIComponent(new URL(url).pathname.split('/').pop());}catch{return '';}}
   function courseList(payload){return (rows(payload)||[]).map((raw,i)=>{
@@ -75,19 +111,64 @@ globalThis.WBCore = (()=>{
     return {id:String(pick(raw,'id','itemId','uuid','itemSourceId')||cid+':'+title+':'+ts),course_id:cid,content_id:iid,title,ts,
       kind:work?'assignment':'other',classification_pending:!work&&!!cid&&!event,
       handler:type,url:work?(iid||explicit?launch(origin,cid,iid,type,explicit):origin+'/webapps/bb-mygrades-BBLEARN/myGrades?course_id='+encodeURIComponent(cid)):safeURL(explicit,origin),
-      status:/submitted|completed|graded/i.test(String(raw.status||''))?'submitted':'todo',description:textHTML(raw.description||raw.body),description_html:rawHTML(raw.description||raw.body),attachments:resources(raw.description||raw.body,origin)};
+      status:/submitted|completed|graded/i.test(String(raw.status||''))?'submitted':'todo',description:textHTML(raw.description||raw.body),description_html:rawHTML(raw.description||raw.body),attachments:contentResources(raw,origin)};
   });}
   function node(raw,cid,origin){
-    const iid=String(raw.id||raw.contentId||''),type=handler(raw),h=typeof raw.contentHandler==='object'?raw.contentHandler:{};
+    const iid=String(raw.id||raw.contentId||''),type=handler(raw),h=typeof raw.contentHandler==='object'&&raw.contentHandler||{};
     const name=String(raw.title||raw.name||h.fileName||'Untitled'),explicit=explicitURL(raw)||h.url||'';
     const folder=!!raw.hasChildren||/folder|lesson/.test(type),work=isWork(explicit,type);
-    const ext=(String(h.fileName||raw.fileName||name).match(/\.([a-z0-9]{1,8})$/i)||[])[1]||'';
+    const ext=(String(h.file?.fileName||h.fileName||raw.fileName||name).match(/\.([a-z0-9]{1,8})$/i)||[])[1]||'';
     let url=launch(origin,cid,iid,type,explicit),kind=work?'assignment':folder?'folder':/x-bb-file/.test(type)||h.fileName||raw.fileName?'file':'link';
     if(kind==='file'&&!safeURL(explicit,origin))url=origin+'/webapps/blackboard/execute/content/file?'+new URLSearchParams({cmd:'view',course_id:cid,content_id:iid});
-    const body=folder?rawHTML(raw.body)||rawHTML(raw.description):raw.body;
+    const body=rawHTML(raw.body)||rawHTML(raw.description);
     const size=Number(pick(raw,'size','sizeBytes','fileSize')??pick(h,'size','sizeBytes','fileSize'));
     return {id:cid+':'+iid,source_id:iid,course_id:cid,parent_id:raw.parentId?cid+':'+raw.parentId:'',name,kind,handler:type,extension:ext.toLowerCase(),url,
-      size:Number.isFinite(size)&&size>=0?size:null,date_ts:stamp(raw.created||raw.modified),description:textHTML(body),description_html:rawHTML(body),attachments:resources(body,origin,folder),due:stamp(raw.dueDate||raw.availability?.adaptiveRelease?.endDate)};
+      size:Number.isFinite(size)&&size>=0?size:null,date_ts:stamp(raw.created||raw.modified),description:textHTML(body),description_html:rawHTML(body),attachments:contentResources(raw,origin,folder),due:stamp(raw.dueDate||raw.availability?.adaptiveRelease?.endDate)};
+  }
+  // Classic Learn lists attachments separately from rich text. Parse a
+  // disconnected template so the page cannot run scripts or load its media.
+  // Missing or ambiguous rows are intentionally left for the public API.
+  function folderAttachments(html,items,origin){
+    const template=document.createElement('template');
+    template.innerHTML=html;
+    const container=template.content.getElementById('content_listContainer');
+    const results=new Map();
+    if(!container)return results;
+    const rows=new Map();
+    for(const row of container.children){
+      if(!row.matches('li.liItem[id^="contentListItem:"]'))continue;
+      const id=row.id.slice('contentListItem:'.length);
+      rows.set(id,rows.has(id)?null:row);
+    }
+    for(const item of items){
+      const row=rows.get(String(item.id));
+      const details=row?.querySelector('.details');
+      if(!details||!row.querySelector('.item'))continue;
+      const sections=[...details.querySelectorAll('ul.attachments')].filter(ul=>!ul.closest('.vtbegenerated,.vtbegenerated_div'));
+      if(sections.length>1)continue;
+      if(!sections.length){
+        if(details.querySelector('[class*="attachment" i], [data-attachment-id]'))continue;
+        results.set(item,[]);
+        continue;
+      }
+      const names=new Set(),attachments=[];
+      for(const li of sections[0].children){
+        // Learn adds unlabeled menu controls beside each named download.
+        const links=[...li.querySelectorAll('a[href]')].filter(link=>link.textContent.trim());
+        if(!li.matches('li')||links.length!==1)break;
+        const link=links[0],url=safeURL(link.getAttribute('href'),origin);
+        if(!url)break;
+        const parsed=new URL(url);
+        if(parsed.origin!==origin||!/^\/bbcswebdav\//i.test(parsed.pathname)||names.has(url))break;
+        const name=link.textContent.trim();
+        if(!name)break;
+        names.add(url);
+        const resource=/[-/]rid-(\d+_\d+)\b/i.exec(parsed.pathname)?.[1]||String(attachments.length);
+        attachments.push({id:'native-'+resource,fileName:name,url});
+      }
+      if(attachments.length&&attachments.length===sections[0].children.length)results.set(item,attachments);
+    }
+    return results;
   }
   function attachment(raw,parent,origin){
     const aid=String(raw.id||''),name=String(raw.fileName||raw.name||'Attachment');
@@ -158,13 +239,28 @@ globalThis.WBCore = (()=>{
       return Number.isFinite(percent)?[{id:course.id,name:course.name,ink:course.ink,fill:course.fill,...total,percent}]:[];
     });
   }
-  function classify(deadlines,nodes,cache={}){return deadlines.map(raw=>{
-    const matches=nodes.filter(n=>n.course_id===raw.course_id&&(raw.content_id?n.source_id===raw.content_id:n.name.toLowerCase()===raw.title.toLowerCase()));
-    const work=matches.find(n=>n.kind==='assignment');
-    if(work)return {...raw,kind:'assignment',classification_pending:false,content_id:work.source_id,handler:work.handler,url:work.url,description:work.description||raw.description,description_html:work.description_html||(!work.description?raw.description_html:''),attachments:work.attachments||raw.attachments};
-    if(raw.classification_pending&&(matches.length||cache[raw.course_id]?.inventory_complete))return {...raw,classification_pending:false};
-    return raw;
-  });}
+  function classify(deadlines,nodes,cache={}){
+    if(!deadlines.length)return [];
+    const byId=new Map(),byTitle=new Map();
+    const add=(map,key,node)=>{
+      if(!map.has(key)||node.kind==='assignment'&&map.get(key).kind!=='assignment')map.set(key,node);
+    };
+    for(const node of nodes){
+      add(byId,node.course_id+':'+node.source_id,node);
+      add(byTitle,node.course_id+':'+node.name.toLowerCase(),node);
+    }
+    return deadlines.map(raw=>{
+      const work=raw.content_id?byId.get(raw.course_id+':'+raw.content_id):byTitle.get(raw.course_id+':'+raw.title.toLowerCase());
+      if(work?.kind==='assignment'){
+        const links=new Map([...(raw.attachments||[]),...(work.attachments||[])].map(a=>[a.url,a]));
+        return {...raw,kind:'assignment',classification_pending:false,content_id:work.source_id,handler:work.handler,url:work.url,
+          description:work.description||raw.description,description_html:work.description_html||(!work.description?raw.description_html:''),
+          attachments:[...links.values()]};
+      }
+      if(raw.classification_pending&&(work||cache[raw.course_id]?.inventory_complete))return {...raw,classification_pending:false};
+      return raw;
+    });
+  }
   function contentFailures(cid,items,records,failures){
     const entries=new Map();
     for(const [id,record] of Object.entries(records||{})){
@@ -271,7 +367,7 @@ globalThis.WBCore = (()=>{
         const version={...directory(course,cache,primary),kind:primary.kind,modified:stamp(record.revision?.[0]),due:primary.due||0,
           description:body.description||'',files:record.textFiles||[],fileKeys:nodes.filter(n=>n.kind==='file').map(fileKey),
           resources:nodes.filter(n=>n!==primary&&!n.folder_link).map(n=>n.name).sort()};
-        records[id]={id:course.id+':'+id,course_id:course.id,title:primary.name,url,version,
+        records[id]={id:course.id+':'+id,course_id:course.id,title:primary.name,url,version,resourceVersion:record.resource_version,revision:record.revision,
           signature:JSON.stringify([record.revision||null,normalized]),html:typeof body.description_html==='string'?body.description_html:null};
       }
       courses[course.id]={complete:cache?.complete===true,known:Object.keys(cache?.records||{}),records};
@@ -315,6 +411,12 @@ globalThis.WBCore = (()=>{
       for(const [id,item] of Object.entries(after.records)){
         const old=before?.records[id];
         if(old){
+          // Recovering previously unindexed description links is a local
+          // upgrade, not an edit by the teacher. Real moves and revisions remain.
+          if(!old.resourceVersion&&item.resourceVersion&&item.revision&&
+              JSON.stringify(old.revision)===JSON.stringify(item.revision)&&
+              JSON.stringify(old.version.path)===JSON.stringify(item.version.path)&&
+              !fileTextChanged(old.version,item.version))continue;
           if(old.signature!==item.signature||(old.html!==null&&item.html!==null&&old.html!==item.html)||
              fileTextChanged(old.version,item.version))add(old,item);
         }else if(!known.has(id)&&(!before||before.complete))add(null,item);
@@ -327,7 +429,9 @@ globalThis.WBCore = (()=>{
     }
     return changes.sort((a,b)=>a.course.localeCompare(b.course)||a.title.localeCompare(b.title)||a.id.localeCompare(b.id));
   }
-  function presentation(model,settings,job,origin){
+  const dayLabel=new Intl.DateTimeFormat(undefined,{weekday:'long',month:'long',day:'numeric'});
+  const timeLabel=new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit'});
+  function presentation(model,settings,job,origin,changedCourses=null){
     const now=Date.now()/1000,courses=(model.courses||[]).map(c=>({...c,
       url:origin+'/webapps/blackboard/execute/launcher?'+new URLSearchParams({type:'Course',id:c.id}),
       ink:settings.course_colors?.[c.id]||c.ink,fill:(settings.course_colors?.[c.id]||c.ink)+'15',custom:!!settings.course_colors?.[c.id]}));
@@ -341,8 +445,8 @@ globalThis.WBCore = (()=>{
       const base=confirmed?'submitted':row.status||'todo',manual=marked.has(row.id)||auto_completed,status=manual?'submitted':base;
       return {...row,url:row.kind==='assignment'?launch(origin,row.course_id,row.content_id,row.handler,row.url):row.url,course:c.name||'',fill:c.fill||'#f1f5f9',ink:c.ink||'#2563eb',border:palette[days<0?'overdue':days<1?'today':days<3?'soon':days<7?'week':'later'],
         when:date(row.ts),when_date:d?d.toLocaleDateString():'No date',day:d?`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`:'',
-        day_label:d?d.toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'}):'',iso:d?d.toISOString():'',time:d?d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'}):'',all_day:d?d.getHours()===0&&d.getMinutes()===0:false,
-        assignment_id:row.kind==='assignment'?row.id:'',status,base_status:base,manual,auto_completed,ignored:ignored.has(row.id),finished:status==='submitted',countdown:'',submitted_ts:0,details_available:!!row.description||!!row.attachments?.length};
+        day_label:d?dayLabel.format(d):'',iso:d?d.toISOString():'',time:d?timeLabel.format(d):'',all_day:d?d.getHours()===0&&d.getMinutes()===0:false,
+        assignment_id:row.kind==='assignment'?row.id:'',status,base_status:base,manual,auto_completed,ignored:ignored.has(row.id),finished:status==='submitted',countdown:'',submitted_ts:0,details_available:!!row.description||!!row.attachments?.length||!!model.cache?.[row.course_id]?.records?.[row.content_id]?.verified||!!job.links_checked};
     };
     const calendar=classify(model.deadlines||[],model.nodes||[],model.cache).map(decorate),assignments=calendar.filter(r=>r.kind==='assignment');
     const grades=(model.grades||[]).map(g=>{
@@ -350,15 +454,19 @@ globalThis.WBCore = (()=>{
       return {...g,course:c.name||'',fill:c.fill,ink:c.ink,url:a?.url||g.url,open_label:a?'Open in Blackboard':'Open course grades',deadline_ts:a?.ts||0,deadline:a?.ts?'Due '+date(a.ts):'Deadline unavailable',due:g.posted?'Posted '+date(g.posted):'Posted date unavailable'};
     });
     const graded=grades.filter(g=>!/^not graded|submitted|needs grading|in progress|^—$|^-$|^$/i.test(g.label)),pending=grades.filter(g=>!graded.includes(g));
-    const nodes=(model.nodes||[]).map(n=>({...n,url:n.kind==='assignment'?launch(origin,n.course_id,n.source_id,n.handler,n.url):n.url,type_label:n.kind==='assignment'?'Assignment link':n.kind==='link'?'Page link':'',size_label:n.kind!=='file'||n.size==null?'—':n.size<1024?n.size+' B':n.size<1024**2?(n.size/1024).toFixed(1)+' KB':(n.size/1024**2).toFixed(1)+' MB',size_title:n.size==null?'Size unavailable from Blackboard':n.size.toLocaleString()+' bytes',date:n.date_ts?new Date(n.date_ts*1000).toLocaleDateString():'—'}));
+    const allNodes=model.nodes||[];
+    const visible=changedCourses?allNodes.filter(n=>changedCourses.has(n.course_id)):allNodes;
+    // Instructions and file links have already been merged into assignments.
+    // The flat Contents index needs the searchable text, not a second HTML copy.
+    const nodes=visible.map(({description_html,attachments,...n})=>({...n,url:n.kind==='assignment'?launch(origin,n.course_id,n.source_id,n.handler,n.url):n.url,type_label:n.kind==='assignment'?'Assignment link':n.kind==='link'?'Page link':'',size_label:n.kind!=='file'||n.size==null?'—':n.size<1024?n.size+' B':n.size<1024**2?(n.size/1024).toFixed(1)+' KB':(n.size/1024**2).toFixed(1)+' MB',size_title:n.size==null?'Size unavailable from Blackboard':n.size.toLocaleString()+' bytes',date:n.date_ts?new Date(n.date_ts*1000).toLocaleDateString():'—'}));
     const coursePages=Object.fromEntries(courses.map(c=>[c.id,{percent:null,fraction:'',upcoming:calendar.filter(d=>d.course_id===c.id&&!d.finished&&!d.ignored&&d.ts>now&&d.ts<now+21*86400),grades:grades.filter(g=>g.course_id===c.id).map(g=>({...g,due:g.deadline}))}]));
     const failed=Object.entries(model.cache||{}).filter(([,v])=>v.complete===false).map(([id,v])=>({id,name:byId.get(id)?.name||id,reasons:v.reasons||['Course could not be verified.'],failures:v.failures||[]}));
     return {extension:true,user_name:model.user_name||'',username:model.username||'',base_url:origin,has_snapshot:!!model.user,auth_required:false,fetched_at:model.fetched_at?date(model.fetched_at):'Not yet refreshed',
       ...settings,page_size:settings.list_page_size||10,ui_font:settings.ui_font||'system',page_opener:'auto',offline:false,inactivity:settings.inactivity||'all',custom_filters:settings.custom_filters||[],active_custom_filter:settings.active_custom_filter||'',favorite_courses:settings.favorite_courses||[],contents_view_mode:settings.contents_view_mode==='columns'?'columns':'folder',assignment_history:settings.assignment_history||'off',
-      courses,assignments,calendar,graded,pending,home_due:calendar.filter(d=>!d.finished&&!d.ignored&&(!d.ts||d.ts<now+7*86400)&&(d.kind!=='other'||d.ts>now||d.classification_pending)),home_grades:graded.slice(0,5),score_lines:courseScores(courses,grades),course_pages:coursePages,content_nodes:nodes,content_count:nodes.length,content_loaded:true,files_indexed:!!model.files_indexed,partial:job.busy||failed.length>0,revision:job.revision||0,
-      content_health:{complete:!!model.files_indexed&&!failed.length,stats:{...model.stats,incomplete_courses:failed.length,unknown_sizes:nodes.filter(n=>n.kind==='file'&&n.size==null).length},courses:failed},content_notice:job.busy?'Saved links remain available while Blackboard is checked for changes.':failed.length?'Some course sections could not be verified. Saved files were retained.':'',
+      courses,assignments,calendar,graded,pending,home_due:calendar.filter(d=>!d.finished&&!d.ignored&&(!d.ts||d.ts<now+7*86400)&&(d.kind!=='other'||d.ts>now||d.classification_pending)),home_grades:graded.slice(0,5),score_lines:courseScores(courses,grades),course_pages:coursePages,content_nodes:nodes,content_count:allNodes.length,content_loaded:true,files_indexed:!!model.files_indexed,partial:job.busy||failed.length>0,revision:job.revision||0,
+      content_health:{complete:!!model.files_indexed&&!failed.length,stats:{...model.stats,incomplete_courses:failed.length,unknown_sizes:allNodes.filter(n=>n.kind==='file'&&n.size==null).length},courses:failed},content_notice:job.busy?'Saved links remain available while Blackboard is checked for changes.':failed.length?'Some course sections could not be verified. Saved files were retained.':'',
       errors:model.errors||{},deadline_colors:palette,google:{signed_in:false,sync_enabled:false,status:''},build:{version:WB_CONFIG.version,revision:'extension-preview',platform:'Chrome extension'},job};
   }
-  return {pick,rows,safeURL,stamp,date,yearAgo,modified,handler,isWork,revision,textHTML,resources,courseList,launch,calendar,node,attachment,grades,htmlGrades,gradePageComplete,gradePoints,courseScores,classify,contentFailures,contentSnapshot,contentChanges,legacyNoticeDetails,fileKey,notificationLifetime,pruneNotifications,presentation};
+  return {pick,rows,safeURL,stamp,date,yearAgo,modified,handler,isWork,revision,textHTML,resources,bulkItem,folderAttachments,courseList,launch,calendar,node,attachment,grades,htmlGrades,gradePageComplete,gradePoints,courseScores,classify,contentFailures,contentSnapshot,contentChanges,legacyNoticeDetails,fileKey,notificationLifetime,pruneNotifications,presentation};
 })();
 if(typeof module!=='undefined')module.exports=WBCore;

@@ -5,10 +5,16 @@ globalThis.WBCrawler = class {
     this.origin=origin;this.remote=remote;this.model={courses:[],deadlines:[],grades:[],nodes:[],cache:{}};this.settings={};
     this.user='';this.controllers=new Set();this.cancelled=false;this.running=null;this.external=false;this.cache=new Map();
     this.queue=new WBRequestQueue(info=>this.requestPriority(info));
-    this.courseRanks=new Map();
+    this.courseRanks=new Map();this.resetContentVersion();
     this.focus={};
     this.notificationBaseline=null;
     this.job={id:'',busy:false,revision:0,stage:'authentication',message:'Checking Blackboard session…',percent:0,error:'',timings:{}};
+  }
+  resetContentVersion(){
+    this.contentKey=crypto.randomUUID();this.contentRevision=0;this.contentUpdates=new Map();
+  }
+  contentChanged(cid){
+    this.contentUpdates.set(cid,++this.contentRevision);
   }
   check(){if(this.cancelled)throw Error('Refresh cancelled. Saved course links are kept.');}
   async sleep(ms){const end=Date.now()+ms;while(Date.now()<end){this.check();await new Promise(r=>setTimeout(r,Math.min(100,end-Date.now())));}}
@@ -35,21 +41,58 @@ globalThis.WBCrawler = class {
     if(kind==='calendar')return -40;
     if(kind==='sizes'||kind==='text')return 90;
     const viewing=cid&&cid===this.focus.cid;
-    if(viewing&&iid&&iid===this.focus.iid)return -30;
+    if(viewing&&iid&&iid===this.focus.iid)return kind==='details'?-35:-30;
     const rank=viewing?0:(this.courseRanks.get(cid)??4);
-    return rank*10+(kind==='changes'?0:kind==='inventory'?2:kind==='grades'?8:1);
+    if(kind==='grades')return 60+rank;
+    // Keep new inventories moving across all courses even in a course with
+    // hundreds of attachments. A course in view always takes the next slot.
+    return rank*5+({changes:0,inventory:1,bulk:2,folder_links:3,attachments:6,details:8}[kind]??8);
   }
   setFocus({cid,iid,assignment}={}){
     if(assignment){
-      const item=this.model.deadlines.find(d=>d.id===assignment);
+      const item=this.assignment(assignment);
       if(item){cid=item.course_id;iid=item.content_id;}
     }
     this.focus={cid:typeof cid==='string'?cid:'',iid:typeof iid==='string'?iid:'',assignment};
+    if(assignment&&this.running&&this.pendingCourses?.has(cid)){
+      const task=this.prioritizeAssignment().catch(error=>{if(error.auth)this.expire();});
+      this.foreground.add(task);
+      task.finally(()=>this.foreground.delete(task));
+    }
+  }
+  assignment(id){
+    const item=this.model.deadlines.find(d=>d.id===id);
+    if(!item||item.content_id&&item.kind==='assignment')return item;
+    return WBCore.classify([item],this.visibleModel().nodes,this.model.cache)[0];
+  }
+  itemDetail(cid,iid){
+    const key=cid+':'+iid;
+    this.detailRequests||=new Map();
+    if(!this.detailRequests.has(key)){
+      const path='/learn/api/public/v1/courses/'+encodeURIComponent(cid)+'/contents/'+encodeURIComponent(iid)+'?includeInActivityTracking=false';
+      this.detailRequests.set(key,this.request(path));
+    }
+    return this.detailRequests.get(key);
+  }
+  async prioritizeAssignment(){
+    const {cid,iid,assignment}=this.focus;
+    if(!cid||!iid||!this.pendingCourses?.has(cid))return;
+    const item=this.assignment(assignment),preview=this.previews.get(cid)?.get(iid);
+    if(item?.kind!=='assignment'||item.course_id!==cid||item.content_id!==iid||preview?.some(n=>n.description))return;
+    if(!preview&&this.model.cache[cid]?.records?.[iid]?.nodes?.some(n=>n.description))return;
+    const job=this.job,detail=await this.itemDetail(cid,iid);
+    if(job!==this.job||this.cancelled||detail.status!==200||String(detail.data?.id)!==iid||
+       (detail.data.courseId&&detail.data.courseId!==cid)||!this.pendingCourses.has(cid))return;
+    const raw=detail.data;
+    const parent=WBCore.node({...raw,title:raw.title||item.title,contentHandler:raw.contentHandler||item.handler||'assignment'},cid,this.origin);
+    const current=this.previews.get(cid)?.get(iid);
+    if(!current?.some(n=>n.description||n.id.includes(':attachment:')))this.preview(cid,iid,this.linkNodes(parent,[]));
   }
   expire(){
     this.job.auth_required=true;this.cancel();
     this.model={user:this.user,courses:[],nodes:[],deadlines:[],grades:[],cache:{}};
-    this.settings={};this.cache.clear();this.notificationBaseline=null;
+    this.settings={};this.cache.clear();this.notificationBaseline=null;this.resetContentVersion();
+    this.previews?.clear();this.pendingCourses?.clear();this.detailRequests?.clear();this.focus={};
   }
   async request(path,{json=true,cache=true,method='GET',headers={},metadata=false,textFile=false,kind}={}){
     const url=new URL(path,this.origin);
@@ -127,9 +170,10 @@ globalThis.WBCrawler = class {
   }
   async initialize(){
     this.cancelled=false;const user=await this.identity();this.user=String(user.id||user.uuid);
+    this.verifiedAt=performance.now();
     const saved=await this.remote({type:'load',user:this.user});
-    if(this.validSaved(saved)){WBCore.pruneNotifications(saved);this.model=saved.model;this.settings=saved.settings||{};this.settingsUpdated=saved.settingsUpdated||0;}
-    this.notificationBaseline=this.validSaved(saved)&&(this.model.files_indexed||Object.keys(this.model.cache).length)
+    if(this.validSaved(saved)){WBCore.pruneNotifications(saved);this.restore(saved);}
+    this.notificationBaseline=this.validSaved(saved)&&(this.model.baseline_ready??(this.model.files_indexed||Object.keys(this.model.cache).length))
       ?WBCore.contentSnapshot(this.model,this.origin):null;
     this.model.user=this.user;this.model.username=user.userName||user.username||'';
     this.model.user_name=typeof user.name==='object'?[user.name.given,user.name.family].filter(Boolean).join(' '):user.name||user.userName||'Blackboard account';
@@ -146,21 +190,55 @@ globalThis.WBCrawler = class {
     return saved?.origin===this.origin&&saved.user===this.user&&saved.schema===1&&
       ['courses','deadlines','grades','nodes'].every(k=>Array.isArray(saved.model?.[k]))&&saved.model?.cache&&typeof saved.model.cache==='object';
   }
+  restore(saved){
+    const model=saved.model;
+    this.resetContentVersion();
+    // Chrome's runtime bridge uses JSON. Reconnect the view to the canonical
+    // records so that a size update is also saved on subsequent refreshes.
+    const nodes=Object.values(model.cache).flatMap(c=>Object.values(c.records||{}).flatMap(r=>r.nodes||[]));
+    const cached=new Map(nodes.map(node=>[node.id,node]));
+    if(model.nodesInCache)model.nodes.push(...nodes);
+    else model.nodes=model.nodes.map(node=>cached.get(node.id)||node);
+    delete model.nodesInCache;
+    this.model=model;this.settings=saved.settings||{};this.settingsUpdated=saved.settingsUpdated||0;
+  }
+  snapshot(settingsOnly,deleteNotification){
+    // Never transfer every description twice (through both nodes and cache).
+    // A settings edit needs no coursework, even before the first checkpoint.
+    if(settingsOnly){
+      const value={courses:[],nodes:[],deadlines:[],grades:[],cache:{}};
+      if(deleteNotification){
+        const notice=this.model.content_notifications?.find(n=>n.id===deleteNotification);
+        if(notice)value.content_notifications=[{id:notice.id,detected:notice.detected}];
+      }
+      return value;
+    }
+    const model=this.model;
+    const nodes=model.nodes.filter(n=>!model.cache[n.course_id]?.records?.[n.source_id]?.nodes?.some(v=>v.id===n.id));
+    return {...model,nodes,nodesInCache:true};
+  }
   async save(settingsOnly=false,deleteNotification){
     this.check();await this.verify();this.check();
     if(!settingsOnly)this.collectNotifications();
-    const result=await this.remote({type:'save',user:this.user,settingsOnly,deleteNotification,value:{schema:1,origin:this.origin,user:this.user,model:this.model,settings:this.settings,settingsUpdated:this.settingsUpdated||0,updated:Date.now()}});
-    if(result?.settings){this.settings=result.settings;this.settingsUpdated=result.settingsUpdated;}
+    const result=await this.remote({type:'save',user:this.user,settingsOnly,deleteNotification,
+      value:{schema:1,origin:this.origin,user:this.user,model:this.snapshot(settingsOnly,deleteNotification),
+        settings:this.settings,settingsUpdated:this.settingsUpdated||0,updated:Date.now()}});
+    if(result?.settings&&(result.settingsUpdated||0)>=(this.settingsUpdated||0)){this.settings=result.settings;this.settingsUpdated=result.settingsUpdated;}
+    if(!settingsOnly){
+      this.job.writes=(this.job.writes||0)+1;delete this.job.checkpoint_warning;
+      this.job.revision++;
+    }
   }
-  async listing(path){
+  async listing(path,onPage,kind){
     const items=[],seen=new Set(),ids=new Set();let next=path;
     for(let page=0;next&&page<30;page++){
       this.check();if(seen.has(next))return {items,complete:false,reason:'Blackboard repeated a listing page.'};seen.add(next);
       let row;
-      try{row=await this.request(next);}catch(error){if(error.auth||this.cancelled)throw error;return {items,complete:false,reason:'The connection failed or timed out while reading this section.'};}
+      try{row=await this.request(next,{kind,cache:kind!=='bulk'});}catch(error){if(error.auth||this.cancelled)throw error;return {items,complete:false,reason:'The connection failed or timed out while reading this section.'};}
       const list=WBCore.rows(row.data);
       if(row.status!==200||list===null)return {items,complete:false,status:row.status,reason:row.status===403?'Blackboard denied access to this section.':row.status===200?'Blackboard returned an unsupported listing response.':`Could not verify this section (HTTP ${row.status}).`};
       for(const item of list){const id=String(item.id||item.columnId||item.item?.id||item.column?.id||item.courseId||item.course?.id||'');if(!id||ids.has(id))return {items,complete:false,reason:'The listing changed during refresh or contains unsupported items.'};ids.add(id);items.push(item);if(items.length>5000)return {items:items.slice(0,5000),complete:false,reason:'Course exceeds the 5,000-item limit.'};}
+      if(onPage)onPage(list);
       next=row.data?.paging?.nextPage||row.data?.paging?.next||'';
     }return {items,complete:!next,reason:next?'The listing exceeds the pagination limit.':''};
   }
@@ -176,117 +254,263 @@ globalThis.WBCrawler = class {
     if(this.running)return this.job;
     if(this.starting)return this.starting;
     this.starting=this.startRefresh(options).catch(error=>{
-      this.job.error=error.message;this.job.auth_required=!!error.auth;throw error;
+      this.job.error=error.message;this.job.auth_required||=!!error.auth;throw error;
     }).finally(()=>{if(!this.running){this.cancelled=false;this.job.busy=false;this.job.revision++;}this.starting=null;});
     return this.starting;
   }
   async startRefresh(options){
-    this.cancelled=false;this.job.busy=true;this.job.error='';await this.verify();
+    this.flushOnCancel=false;this.cancelled=false;this.job.busy=true;this.job.error='';
+    // Only the content script's immediate, first refresh can use the identity
+    // just fetched by initialize(). UI actions cannot pass this flag through.
+    const current=options.initial&&!this.job.id&&performance.now()-this.verifiedAt<1000;
+    this.verifiedAt=undefined;
+    if(!current)await this.verify();
     const lease=await this.remote({type:'lease',user:this.user});
+    if(this.cancelled&&lease.acquired)await this.remote({type:'release',user:this.user}).catch(()=>{});
     this.check();
-    if(!lease.acquired){this.external=true;return {...this.job,busy:true,message:'Another Blackboard tab is refreshing this account.'};}
+    if(!lease.acquired){this.external=true;this.peerVersion='';return {...this.job,busy:true,message:'Another Blackboard tab is refreshing this account.'};}
     this.external=false;this.cache.clear();this.started=performance.now();
     this.queue.resetMetrics();this.updateRanks();
     this.job={id:crypto.randomUUID(),busy:true,revision:this.job.revision+1,stage:'courses',kind:'refresh',message:'Loading courses…',percent:.05,error:'',timings:{},metrics:this.queue.metrics};
     this.running=this.run(options).catch(error=>{
-      this.job.error=error.message;this.job.auth_required=!!error.auth;
+      this.job.error=error.message;this.job.auth_required||=!!error.auth;
       if(error.auth)this.expire();
     }).finally(async()=>{
       await this.remote({type:'release',user:this.user}).catch(()=>{});this.running=null;this.cancelled=false;
       this.job.busy=false;this.job.revision++;this.job.timings.elapsed=+((performance.now()-this.started)/1000).toFixed(3);
+      this.queue.resetMetrics();
     });
     return this.job;
   }
   async progress(){
     if(this.external){
       const peer=await this.remote({type:'peer-progress',user:this.user});
-      await this.verify();
-      const saved=await this.remote({type:'load',user:this.user});if(this.validSaved(saved)){
-        this.model=saved.model;this.settings=saved.settings||{};this.settingsUpdated=saved.settingsUpdated||0;
-        if(this.notificationBaseline)this.notificationBaseline=WBCore.contentSnapshot(this.model,this.origin);
+      const version=peer?.id+':'+(peer?.writes||0);
+      if(!peer?.busy||this.peerVersion!==version){
+        // The owner advances writes only after a verified checkpoint lands.
+        // Progress polling between checkpoints stays local to the browser.
+        await this.verify();
+        const saved=await this.remote({type:'load',user:this.user});
+        if(this.validSaved(saved)){
+          this.restore(saved);
+          if(this.notificationBaseline)this.notificationBaseline=WBCore.contentSnapshot(this.model,this.origin);
+        }
+        this.peerVersion=version;
       }
       if(peer?.busy)return {...peer,message:'Another tab: '+peer.message};
       this.external=false;this.job.busy=false;this.job.revision++;
     }return this.job;
   }
+  async join(promises){
+    // Never release the refresh lease while another branch can still publish.
+    const results=await Promise.allSettled(promises);
+    const failure=results.find(r=>r.reason?.auth)||results.find(r=>r.status==='rejected');
+    if(failure)throw failure.reason;
+    this.check();
+    return results.map(result=>result.value);
+  }
+  markTime(name){
+    this.job.timings[name]??=+((performance.now()-this.started)/1000).toFixed(3);
+  }
+  async calendars(courses){
+    const start=encodeURIComponent(new Date(Date.now()-186*86400000).toISOString());
+    const end=encodeURIComponent(new Date(Date.now()+366*86400000).toISOString());
+    const paths=[
+      `/learn/api/v1/calendars/dueDateCalendarItems?startDate=${start}&endDate=${end}`,
+      `/learn/api/v1/calendars/calendarItems?startDate=${start}&endDate=${end}`,
+      `/learn/api/public/v1/calendars/items?since=${start}&until=${end}`];
+    const values=[];
+    await this.parallel(paths,async (path,index)=>{
+      let result;
+      try{result=await this.request(path);}catch(error){if(error.auth||this.cancelled)throw error;return;}
+      if(result.status!==200||!WBCore.rows(result.data))return;
+      values[index]=WBCore.calendar(result.data,courses,this.origin);
+      const all=values.flat().filter(item=>!this.excluded.has(item.course_id));
+      // Keep the previous calendar until a useful response arrives. Merge in
+      // endpoint order regardless of the order the requests completed in.
+      if(!all.length&&values.filter(Boolean).length<paths.length)return;
+      this.model.deadlines=[...new Map(all.map(d=>[d.course_id+':'+d.id,d])).values()];
+      this.updateRanks(courses);
+      if(this.model.deadlines.some(d=>d.kind==='assignment'))this.markTime('first_assignment');
+      this.job.revision++;
+    },3);
+    if(!values.length)this.model.errors.calendar='Calendar could not be refreshed; previously saved dates are shown.';
+    else if(!values.flat().length)this.model.deadlines=[];
+    this.markTime('deadlines');
+    this.job.revision++;
+  }
   async run({full=false,retry_failed=false}={}){
     this.model.errors={};
-    this.inventories=new Map();
+    this.inventories=new Map();this.excluded=new Set();
+    this.lastWrite=this.started;this.forceCheckpoint=false;this.detailRequests=new Map();
+    this.dirtyCourses=new Set();this.commits=0;this.savedCommits=0;
+    this.previews=new Map();this.prepared=new WeakMap();this.textTasks=[];this.pendingCourses=new Set();this.foreground=new Set();
+    this.model.stats={reused:0,added:0,changed:0,removed:0,pending_removal:0};
+    const previous=this.model.courses;
+    let courses=previous;
     if(!retry_failed){
       const u=encodeURIComponent(this.user),membership=await this.firstList([
         `/learn/api/v1/users/${u}/memberships?expand=course`,`/learn/api/public/v1/users/${u}/courses`, '/learn/api/v1/users/me/memberships?expand=course']);
       if(!membership?.complete)throw Error(membership?.reason||'Could not load courses.');
-      const enrolled=WBCore.courseList(membership.items),cutoff=WBCore.yearAgo();
-      this.updateRanks(enrolled);
-      this.stage('course_activity','Checking courses for material from the past year…',.1);
-      const active=await this.parallel(enrolled,async course=>{
-        let inv;
-        try{inv=await this.inventory(course);}catch(error){if(error.auth||this.cancelled)throw error;return course;}
-        this.inventories.set(course.id,inv);
-        const dates=inv.items.map(WBCore.modified),latest=inv.items.length?Math.max(...dates):course.activity;
-        // Missing dates or transport failures cannot prove inactivity. Explicitly
-        // denied folders have no material available to this student. Last access
-        // is ignored: opening an old course does not add new material.
-        if((inv.activity_complete??inv.complete)&&dates.every(Boolean)&&latest>0&&latest<cutoff)return null;
-        return {...course,activity:latest};
-      },6);
-      this.model.courses=active.filter(Boolean);const ids=new Set(this.model.courses.map(c=>c.id));
-      const excluded=new Set(enrolled.filter(c=>!ids.has(c.id)).map(c=>c.id));
-      this.model.nodes=(this.model.nodes||[]).filter(n=>ids.has(n.course_id));
-      this.model.grades=(this.model.grades||[]).filter(g=>ids.has(g.course_id));
-      this.model.cache=Object.fromEntries(Object.entries(this.model.cache||{}).filter(([id])=>ids.has(id)));
-      const start=encodeURIComponent(new Date(Date.now()-186*86400000).toISOString()),end=encodeURIComponent(new Date(Date.now()+366*86400000).toISOString());
-      const calendars=await this.parallel([
-        `/learn/api/v1/calendars/dueDateCalendarItems?startDate=${start}&endDate=${end}`,
-        `/learn/api/v1/calendars/calendarItems?startDate=${start}&endDate=${end}`,
-        `/learn/api/public/v1/calendars/items?since=${start}&until=${end}`],p=>this.request(p));
-      const good=calendars.filter(r=>r.status===200&&WBCore.rows(r.data));
-      if(good.length){const all=good.flatMap(r=>WBCore.calendar(r.data,this.model.courses,this.origin));this.model.deadlines=[...new Map(all.map(d=>[d.course_id+':'+d.id,d])).values()];}
-      else this.model.errors.calendar='Calendar could not be refreshed; previously saved dates are shown.';
-      this.model.deadlines=WBCore.classify((this.model.deadlines||[]).filter(d=>!excluded.has(d.course_id)),this.model.nodes||[],this.model.cache);
-      this.stage('deadlines','Deadlines ready. Checking grades and course files…',.2);await this.save();
+      courses=WBCore.courseList(membership.items);
+      const ids=new Set(courses.map(c=>c.id));
+      const known=new Map(previous.map(c=>[c.id,c]));
+      this.model.courses=courses.filter(c=>known.has(c.id)).map(c=>({...c,activity:known.get(c.id).activity}));
+      for(const old of previous)if(!ids.has(old.id))this.contentChanged(old.id);
+      this.model.nodes=this.model.nodes.filter(n=>ids.has(n.course_id));
+      this.model.grades=this.model.grades.filter(g=>ids.has(g.course_id));
+      this.model.cache=Object.fromEntries(Object.entries(this.model.cache).filter(([id])=>ids.has(id)));
+      this.model.grade_errors={};
     }
-    const gradeCourses=this.model.courses.filter(c=>!retry_failed||this.model.grade_errors?.[c.id]);
-    if(!retry_failed)this.model.grade_errors={};
-    await this.parallel(gradeCourses,async course=>{
+    // A cancelled first index is still a first visit after it resumes.
+    this.model.baseline_ready??=!!this.notificationBaseline;
+    this.model.files_indexed=false;
+    this.updateRanks(courses);
+    this.stage('course_activity','Checking assignments and course links…',.1);
+    const cutoff=WBCore.yearAgo();
+    const active=new Map(this.model.courses.map(c=>[c.id,c]));
+    const showCourse=(course,activity)=>{
+      active.set(course.id,{...course,activity});
+      this.model.courses=courses.filter(c=>active.has(c.id)).map(c=>active.get(c.id));
+    };
+    let completed=0;
+    const gradeTasks=[];
+    const loadGrades=async course=>{
       const values=await this.courseGrades(course);
+      this.check();
       this.model.grades=this.model.grades.filter(g=>g.course_id!==course.id).concat(values);
       this.job.revision++;
-    },6);
+    };
+    const checkCourse=async course=>{
+      const cid=course.id,checkFiles=!retry_failed||this.model.cache[cid]?.complete===false;
+      if(checkFiles){
+        this.pendingCourses.add(cid);
+        const publish=rows=>{
+          if(!active.has(cid)){
+            const latest=Math.max(0,...rows.map(WBCore.modified));
+            if(latest<cutoff)return;
+            showCourse(course,latest);
+          }
+          this.previewRows(course,rows);
+        };
+        const inv=await this.inventory(course,{full:full||retry_failed,publish});
+        this.check();
+        const dates=inv.items.map(WBCore.modified);
+        const latest=dates.length?Math.max(...dates):course.activity;
+        // Recheck every enrollment on every run, including inactive courses.
+        if(!retry_failed&&(inv.activity_complete??inv.complete)&&dates.every(Boolean)&&latest>0&&latest<cutoff){
+          this.excluded.add(cid);active.delete(cid);this.pendingCourses.delete(cid);
+          this.model.courses=this.model.courses.filter(c=>c.id!==cid);
+          this.model.nodes=this.model.nodes.filter(n=>n.course_id!==cid);
+          this.model.grades=this.model.grades.filter(g=>g.course_id!==cid);
+          this.model.deadlines=this.model.deadlines.filter(d=>d.course_id!==cid);
+          delete this.model.cache[cid];this.previews.delete(cid);this.contentChanged(cid);
+          this.job.revision++;
+          return;
+        }
+        showCourse(course,latest);inv.latest=latest;
+        this.inventories.set(cid,inv);
+      }
+      if(!retry_failed||this.model.grade_errors?.[cid]){
+        // Observe errors now, then wait for the independent grade work later.
+        gradeTasks.push(loadGrades(course).catch(error=>{if(error.auth)this.expire();return error;}));
+      }
+      if(checkFiles){
+        await this.course(course,full,retry_failed);
+        this.inventories.delete(cid);
+      }
+    };
+    const ordered=courses.slice().sort((a,b)=>this.courseRanks.get(a.id)-this.courseRanks.get(b.id));
+    const calendar=retry_failed?null:this.calendars(courses);
+    const links=this.parallel(ordered,async course=>{
+      await checkCourse(course);
+      this.stage('checking_links',`Checked ${++completed} of ${courses.length} courses. New links appear as they arrive.`,.1+.7*completed/Math.max(1,courses.length));
+    },ordered.length);
+    try{
+      await this.join([calendar,links]);
+      // Retain raw calendar evidence. The dashboard matches it against the
+      // currently visible rows, so replaced attachment links cannot accumulate.
+      this.stage('file_links','Course links checked. Finishing grades, text and sizes…',.82);
+      this.job.links_checked=true;
+      this.scheduleCheckpoint(true);
+      const text=this.parallel(this.textTasks,task=>task(),6);
+      await this.join([text.then(()=>{
+        if(!retry_failed)this.model.baseline_ready=true;
+      }),this.checkSizes()]);
+    }finally{
+      const errors=await Promise.all(gradeTasks);
+      this.pendingCourses.clear();
+      await Promise.all(this.foreground);
+      for(const cid of this.previews.keys())this.contentChanged(cid);
+      this.previews.clear();this.inventories.clear();this.detailRequests.clear();this.cache.clear();
+      this.textTasks=null;this.prepared=null;
+      await this.finishCheckpoints();
+      const error=errors.find(e=>e?.auth)||errors.find(Boolean);
+      if(error)throw error;
+    }
     if(Object.keys(this.model.grade_errors||{}).length)this.model.errors.grades='Some course grades could not be verified; available and saved grades are shown. Use Retry failed courses to try again.';
-    this.stage('dashboard','Dashboard ready. Checking file links…',.3);await this.save();
-    this.model.files_indexed=false;this.model.stats={reused:0,added:0,changed:0,removed:0,pending_removal:0};
-    const courses=this.model.courses.filter(c=>!retry_failed||this.model.cache?.[c.id]?.complete===false);
-    let completed=0;
-    // Parallelize courses; each has a bounded sequential pagination chain.
-    await this.parallel(courses,async course=>{
-      await this.course(course,full,retry_failed);completed++;
-      this.stage('file_links',`Checked ${completed} of ${courses.length} courses. File links are available.`,.3+.55*completed/Math.max(1,courses.length));
-      // Serialize writes so late writes cannot replace a newer checkpoint.
-      this.saving=(this.saving||Promise.resolve()).catch(()=>{}).then(()=>this.save());await this.saving;
-    },6);
-    this.stage('file_sizes','File links ready. Checking missing sizes…',.87);
-    const pending=this.model.nodes.filter(n=>n.kind==='file'&&n.size==null&&new URL(n.url).origin===this.origin&&(!n.size_checked||Date.now()-n.size_checked>86400000));
-    await this.parallel(pending,async node=>{
+    this.check();this.model.files_indexed=true;
+    if(!retry_failed)this.model.fetched_at=Date.now()/1000;
+    await this.save();this.stage('complete',Object.values(this.model.cache).some(c=>!c.complete)||Object.keys(this.model.grade_errors||{}).length?'Refresh finished; some courses need attention.':'Refresh complete.',1);
+  }
+  scheduleCheckpoint(force=false){
+    if(!this.running||this.cancelled)return;
+    if(this.checkpoint){this.forceCheckpoint||=force;return;}
+    const now=performance.now();
+    if(!force&&now-this.lastWrite<2200)return;
+    this.lastWrite=now;
+    const completed=this.commits;
+    this.checkpoint=this.save().then(()=>{this.savedCommits=completed;}).catch(error=>{
+      if(error.auth)this.expire();
+      // A later checkpoint and the final save will retry transient failures.
+      else if(!this.cancelled)this.job.checkpoint_warning=true;
+    }).finally(()=>{
+      this.checkpoint=null;
+      if(this.forceCheckpoint){
+        this.forceCheckpoint=false;
+        if(this.savedCommits<this.commits)this.scheduleCheckpoint(true);
+      }
+    });
+  }
+  async finishCheckpoints(){
+    while(this.checkpoint)await this.checkpoint;
+    if(this.job.auth_required){const error=Error('Blackboard session expired.');error.auth=true;throw error;}
+    // A user cancellation can keep completed courses. Never persist previews,
+    // resume a cancelled branch, or bypass a rate limit to do this.
+    if(this.flushOnCancel&&this.cancelled&&this.commits>this.savedCommits&&this.queue.pauseUntil<=Date.now()){
+      this.cancelled=false;
+      try{await this.save();}finally{this.cancelled=true;}
+    }
+  }
+  async checkSizes(){
+    const pending=this.visibleModel().nodes.filter(n=>n.kind==='file'&&n.size==null&&new URL(n.url).origin===this.origin&&(!n.size_checked||Date.now()-n.size_checked>86400000));
+    // Probe a shared link once even when it occurs in several courses.
+    const byURL=new Map();
+    for(const node of pending){
+      if(!byURL.has(node.url))byURL.set(node.url,[]);
+      byURL.get(node.url).push(node);
+    }
+    let checked=0;
+    await this.parallel([...byURL.values()],async group=>{
+      const node=group[0];
       const api=/\/attachments\/[^/]+\/download/.test(node.url);
       let row;
       try{
         row=await this.request(node.url,{method:api?'GET':'HEAD',headers:api?{Range:'bytes=0-0'}:{},metadata:true,cache:false});
         if(!api&&![200,403,404].includes(row.status))row=await this.request(node.url,{headers:{Range:'bytes=0-0'},metadata:true,cache:false});
-      }catch(error){
-        if(error.auth||this.cancelled||!node.folder_link)throw error;
-        node.size_checked=Date.now();return;
-      }
-      const h=row.headers||{},range=/^bytes 0-0\/(\d+)$/.exec(h['content-range']),mime=h['content-type'];
+      }catch(error){if(error.auth||this.cancelled)throw error;}
+      const h=row?.headers||{},range=/^bytes 0-0\/(\d+)$/.exec(h['content-range']),mime=h['content-type'];
       if((!h['content-encoding']||h['content-encoding']==='identity')&&mime&&(!/html|json/i.test(mime)||(api&&row.status===206&&range))){
         if(row.status===206&&range)node.size=Number(range[1]);
         else if(row.status===200&&/^\d+$/.test(h['content-length']))node.size=Number(h['content-length']);
-      }node.size_checked=Date.now();
-    },8);
-    await this.verify();this.model.files_indexed=true;
-    if(!retry_failed)this.model.fetched_at=Date.now()/1000;
-    this.model.deadlines=WBCore.classify(this.model.deadlines||[],this.model.nodes,this.model.cache);
-    await this.save();this.stage('complete',Object.values(this.model.cache).some(c=>!c.complete)||Object.keys(this.model.grade_errors||{}).length?'Refresh finished; some courses need attention.':'Refresh complete.',1);
+      }
+      for(const target of group){
+        target.size=node.size;target.size_checked=Date.now();
+        if(node.size!=null)this.contentChanged(target.course_id);
+      }
+      if(++checked%128===0)this.job.revision++;
+      if(checked%512===0)this.scheduleCheckpoint();
+    },10);
   }
   async courseGrades(course){
     const id=encodeURIComponent(course.id),u=encodeURIComponent(this.user);
@@ -309,46 +533,226 @@ globalThis.WBCrawler = class {
     this.model.grade_errors[course.id]=true;
     return this.model.grades.filter(g=>g.course_id===course.id);
   }
-  async inventory(course){
-    const id=encodeURIComponent(course.id),base=`/learn/api/public/v1/courses/${id}/contents`;
-    let inv=await this.listing(base+'?recursive=true&limit=200');
+  async inventory(course,{full=false,publish}={}){
+    const cid=course.id,id=encodeURIComponent(cid),base=`/learn/api/public/v1/courses/${id}/contents`;
+    const saved=this.model.cache[cid],old=saved?.records||{};
+    // On upgrade, request the complete listing once. The previous parser
+    // retained only one description field, so a compact manifest is insufficient.
+    const compact=!full&&Object.keys(old).length>0&&!Object.values(old).some(r=>r.verified&&!r.missing&&!r.resource_version);
+    const fields='&fields=id,parentId,created,modified,hasChildren,contentHandler';
+    const started=Math.floor(Date.now()/1000);
+    // Inclusive, whole-second overlap also covers edits while the previous
+    // refresh was in progress. A filtered listing is never deletion evidence.
+    const since=compact&&saved.cursor?Math.floor(Math.min(started,saved.cursor))-1:0;
+    const root=base+'?recursive=true&limit=200';
+    const plain=base+'?limit=200';
+    const query=since>0?'&modified='+encodeURIComponent(new Date(since*1000).toISOString())+'&modifiedCompare=greaterOrEqual':'';
+    const changes=path=>this.listing(path+query,page=>publish?.(page.filter(row=>WBCore.stamp(row.modified)>=since)),'changes');
+    const read=async (path,onPage=publish)=>{
+      let response=await this.listing(path+(compact?fields:''),compact?null:onPage);
+      if(compact&&[400,422].includes(response.status))response=await this.listing(path,onPage);
+      response.path=path;
+      return response;
+    };
+    // If recursion was forbidden, go directly to the root and every accessible
+    // branch on the next visit. Full refresh tries recursive access again.
+    const useFolders=compact&&saved.walkFolders;
+    const [primary,delta]=await this.join([read(useFolders?plain:root),query&&saved.recursive&&!useFolders?changes(root):null]);
+    let inv=primary;
+    if(!inv.complete&&!useFolders){
+      const fallback=await read(plain);
+      if(fallback.complete||!inv.items.length)inv=fallback;
+    }
     if(!inv.complete){
-      inv=await this.firstList([base+'?limit=200',`/learn/api/v1/courses/${id}/contents?limit=200`]);
+      const path=`/learn/api/v1/courses/${id}/contents?limit=200&includeInActivityTracking=false`;
+      const fallback=await this.listing(path,publish);
+      if(fallback.complete||!inv.items.length)inv={...fallback,path};
     }
     inv.activity_complete=inv.complete;
     inv.failures=inv.complete?[]:[{item_id:'',scope:'course',reason:inv.reason,status:inv.status}];
-    // Some Learn versions accept recursive=true but still return only the root.
-    // Always verify folder inventories before treating missing children as removed.
-    {
-      const queue=inv.items.filter(r=>r.hasChildren||/folder|lesson/.test(WBCore.handler(r))).map(r=>r.id),seen=new Set(),known=new Set(inv.items.map(r=>r.id));
-      while(queue.length&&seen.size<500&&inv.items.length<5000){
-        const parent=queue.shift();if(seen.has(parent))continue;seen.add(parent);
-        const children=await this.firstList([base+'/'+encodeURIComponent(parent)+'/children?limit=200',`/learn/api/v1/courses/${id}/contents/${encodeURIComponent(parent)}/children?limit=200`]);
-        if(!children.complete){
-          inv.complete=false;inv.reason=children.reason;
-          inv.failures.push({item_id:String(parent),scope:'folder',reason:children.reason,status:children.status});
-          if(children.items.length||children.reason!=='Blackboard denied access to this section.')inv.activity_complete=false;
-        }
-        for(const child of children.items){
-          if(known.has(child.id)){
-            const existing=inv.items.find(r=>r.id===child.id);
-            if(existing){existing.parentId||=parent;existing.body??=child.body;existing.description??=child.description;}
-            continue;
-          }
-          known.add(child.id);child.parentId||=parent;inv.items.push(child);if(child.hasChildren||/folder|lesson/.test(WBCore.handler(child)))queue.push(child.id);
-        }
-      }if(queue.length||inv.items.length>=5000){
-        inv.complete=false;inv.activity_complete=false;inv.reason='Course exceeds the crawl limit.';
-        for(const item_id of queue.length?queue:[''])inv.failures.push({item_id:String(item_id),scope:item_id?'folder':'course',reason:inv.reason});
+    const known=new Map(inv.items.map(row=>[String(row.id),row]));
+    const sources=new Map(inv.items.map(row=>[String(row.id),inv.path]));
+    const folders=rows=>rows.filter(row=>row.hasChildren||/folder|lesson/.test(WBCore.handler(row))||old[row.id]?.nodes?.[0]?.kind==='folder');
+    const parents=new Set(inv.items.map(row=>String(row.parentId||'')).filter(Boolean));
+    // Learn can accept recursive=true but return only the root. Revisit every
+    // ambiguous branch and check the last known parent of missing children.
+    const missingParents=new Map();
+    for(const [key,record] of Object.entries(old)){
+      if(known.has(key))continue;
+      const parent=record.revision?.[1]||record.nodes?.[0]?.parent_id?.slice(cid.length+1);
+      if(parent){
+        if(!missingParents.has(parent))missingParents.set(parent,[]);
+        missingParents.get(parent).push(key);
       }
     }
+    const recursive=inv.path===root&&inv.complete&&(parents.size>0||!folders(inv.items).length);
+    const expand=(rows,descendants,all)=>folders(rows).filter(f=>all||missingParents.get(String(f.id))?.some(key=>!known.has(key))||
+      (f.hasChildren&&!descendants.has(String(f.id))&&!saved?.emptyFolders?.includes(String(f.id))));
+    const queue=expand(inv.items,parents,full||!recursive);
+    const empty=new Set(full?[]:saved?.emptyFolders||[]),seen=new Set();
+    const previouslyDenied=new Set((saved?.failures||[]).filter(f=>f.scope==='folder'&&f.status===403).map(f=>f.item_id));
+    for(const p of parents)empty.delete(p);
+    while(queue.length&&seen.size<500&&inv.items.length<5000){
+      const batch=queue.splice(0,500-seen.size).filter(row=>{
+        if(seen.has(String(row.id)))return false;
+        seen.add(String(row.id));return true;
+      });
+      const results=await this.parallel(batch,async row=>{
+        const suffix='/'+encodeURIComponent(row.id)+'/children?limit=200&includeInActivityTracking=false';
+        const notify=page=>publish?.(page.map(child=>({...child,parentId:child.parentId||row.id})));
+        // On older branches of a course which rejected recursive queries,
+        // start with the direct child listing. Walk all returned folders even
+        // when their own date is old. A new child can live under an old parent.
+        const oldBranch=(useFolders||primary.status===403)&&WBCore.modified(row)<WBCore.yearAgo();
+        const descend=!full&&!oldBranch&&!previouslyDenied.has(String(row.id));
+        let result=await read(base+suffix+(descend?'&recursive=true':''),notify);
+        if(!result.complete&&descend){
+          const other=await read(base+suffix,notify);
+          if(other.complete||!result.items.length)result=other;
+        }
+        if(!result.complete){
+          const path=`/learn/api/v1/courses/${id}/contents`+suffix;
+          const other=await this.listing(path,notify);
+          if(other.complete||!result.items.length)result={...other,path};
+        }
+        return result;
+      },10);
+      for(const [index,children] of results.entries()){
+        const parent=String(batch[index].id);
+        if(!children.complete){
+          inv.complete=false;inv.reason=children.reason;
+          inv.failures.push({item_id:parent,scope:'folder',reason:children.reason,status:children.status});
+          if(children.items.length||children.status!==403)inv.activity_complete=false;
+        }else if(!children.items.length)empty.add(parent);
+        else empty.delete(parent);
+        const descendants=new Set();
+        for(const child of children.items){
+          const key=String(child.id),existing=known.get(key);
+          if(child.parentId&&String(child.parentId)!==parent)descendants.add(String(child.parentId));
+          if(existing){
+            if(existing.id!==parent)existing.parentId||=parent;
+            existing.body??=child.body;existing.description??=child.description;
+            continue;
+          }
+          if(inv.items.length>=5000)break;
+          child.parentId||=parent;known.set(key,child);inv.items.push(child);
+          sources.set(key,children.path);
+        }
+        for(const p of descendants)empty.delete(p);
+        queue.push(...expand(children.items,descendants,full||!children.complete||!descendants.size).filter(row=>!seen.has(String(row.id))));
+      }
+    }
+    if(queue.length||inv.items.length>=5000){
+      inv.complete=false;inv.activity_complete=false;inv.reason='Course exceeds the crawl limit.';
+      for(const row of queue.length?queue:[{}])inv.failures.push({item_id:String(row.id||''),scope:'folder',reason:inv.reason});
+    }
+    // Compact rows catch moves, removals and older content newly made visible.
+    // Only hydrate matching revisions from the overlapping changes response.
+    const merge=result=>{
+      if(!result?.complete)return;
+      for(const item of result.items){
+        const current=known.get(String(item.id));
+        if(!current||WBCore.stamp(item.modified)<since||!item.title)continue;
+        if(!this.sameRevision(item,WBCore.revision(current)))continue;
+        Object.assign(current,item);
+      }
+    };
+    merge(delta);
+    const scopes=new Set();
+    for(const row of inv.items){
+      const time=WBCore.stamp(row.modified);
+      if(!query||!time||time<since)continue;
+      // An edit can share a timestamp with an item fetched after the
+      // previous scan started. Recheck the entire overlap on the next pass.
+      row.recheck=true;
+      const path=sources.get(String(row.id));
+      if(!row.title&&path!==root&&path?.includes('/public/')&&!this.reusable(row,old[row.id]))scopes.add(path);
+    }
+    let valid=!delta||delta.complete;
+    await this.parallel([...scopes],async path=>{
+      const result=await changes(path);
+      if(!result.complete)valid=false;
+      merge(result);
+    });
+    inv.started=started;inv.sources=sources;
+    inv.recursive=recursive;inv.walkFolders=useFolders||primary.status===403;
+    inv.emptyFolders=[...empty].filter(id=>known.has(id));
+    inv.cursor=inv.complete&&valid?started:saved?.cursor;
     return inv;
+  }
+  sameRevision(raw,revision){
+    const next=WBCore.revision(raw);
+    return !!next&&next.every((field,i)=>field===revision?.[i]);
+  }
+  preview(cid,iid,nodes){
+    if(!this.previews||!this.pendingCourses.has(cid)||this.cancelled||this.job.auth_required)return;
+    let course=this.previews.get(cid);
+    if(!course){course=new Map();this.previews.set(cid,course);}
+    course.set(iid,nodes);this.contentChanged(cid);
+    if(nodes.some(n=>n.kind==='file'&&n.url))this.markTime('first_file');
+    this.job.revision++;
+  }
+  previewRows(course,rows){
+    // An early view is disposable. Keep the last verified snapshot for
+    // notification comparisons, cancellation and failed attachment lookups.
+    for(const item of rows){
+      if(!item?.title)continue;
+      const cid=course.id,iid=String(item.id),record=this.model.cache[cid]?.records?.[iid];
+      if(this.reusable(item,record))continue;
+      const parent=WBCore.node(item,cid,this.origin);
+      this.prepared?.set(item,parent);
+      const nodes=this.linkNodes(parent,[]);
+      if(parent.kind==='file'&&nodes[0]===parent)nodes.shift();
+      if(nodes.length)this.preview(cid,iid,nodes);
+    }
+  }
+  visibleModel(){
+    if(!this.previews?.size||this.job.auth_required)return this.model;
+    const nodes=this.model.nodes.filter(n=>!this.previews.get(n.course_id)?.has(n.source_id));
+    for(const course of this.previews.values())for(const group of course.values())nodes.push(...group);
+    return {...this.model,nodes};
+  }
+  reusable(raw,previous,checkResources=true){
+    const folder=raw.hasChildren||/folder|lesson/.test(WBCore.handler(raw))||previous?.nodes?.[0]?.kind==='folder';
+    return !!(!raw.recheck&&!previous?.boundaryEdit&&previous?.verified&&(!checkResources||previous.resource_version===1)&&previous.description_version===(folder?2:1)&&
+      this.sameRevision(raw,previous.revision));
+  }
+  linkNodes(parent,attachments){
+    const nodes=[parent],cid=parent.course_id,iid=parent.source_id;
+    if(parent.kind==='folder'){
+      for(const link of parent.attachments){
+        const suffix=/\.([a-z0-9]{1,8})$/i;
+        const extension=(link.name.match(suffix)||new URL(link.url).pathname.match(suffix))?.[1]?.toLowerCase()||'';
+        nodes.push({id:parent.id+':link:'+link.url,course_id:cid,source_id:iid,parent_id:parent.id,folder_link:true,
+          name:link.name,url:link.url,kind:'file',extension,size:null,date_ts:parent.date_ts});
+      }
+      return nodes;
+    }
+    for(const attachment of attachments){
+      const node=WBCore.attachment(attachment,parent,this.origin);
+      if(node){
+        nodes.push(node);
+        if(parent.kind==='assignment'&&!parent.attachments.some(a=>a.url===node.url))parent.attachments.push({name:node.name,url:node.url});
+      }
+    }
+    for(const [index,link] of (parent.attachments||[]).entries()){
+      if(nodes.some(n=>n!==parent&&n.url===link.url))continue;
+      const work=WBCore.isWork(link.url),suffix=/\.([a-z0-9]{1,8})$/i;
+      const extension=(new URL(link.url).pathname.match(suffix)||link.name.match(suffix))?.[1]?.toLowerCase()||'';
+      nodes.push({id:parent.id+':embedded:'+index,course_id:cid,source_id:iid,parent_id:parent.parent_id,name:link.name,url:link.url,
+        kind:work?'assignment':extension||/\/bbcswebdav\/|\/attachments\//.test(link.url)?'file':'link',extension,size:null,date_ts:parent.date_ts});
+    }
+    if(parent.kind==='file'&&nodes.some(n=>n.id.startsWith(parent.id+':attachment:')))nodes.shift();
+    return nodes;
+  }
+  canReadText(node){
+    return node.kind==='file'&&/^(txt|md|markdown|csv|tsv|json|log|py|js|java|cpp|c|h|css|xml)$/i.test(node.extension)&&
+      !(node.size>65536)&&!!node.url&&new URL(node.url).origin===this.origin;
   }
   async captureTextFiles(nodes){
     const files=[];
     for(const node of nodes){
-      if(node.kind!=='file'||!(/^(txt|md|markdown|csv|tsv|json|log|py|js|java|cpp|c|h|css|xml)$/i.test(node.extension))||
-         node.size>65536||new URL(node.url).origin!==this.origin)continue;
+      if(!this.canReadText(node))continue;
       this.check();
       try{
         const text=await this.request(node.url,{json:false,cache:false,textFile:true,headers:{Range:'bytes=0-65536'}});
@@ -357,74 +761,218 @@ globalThis.WBCrawler = class {
     }
     return files;
   }
+  folderReads(cid,rows,records,full){
+    const groups=new Map(),reads=new Map();
+    for(const raw of rows){
+      if(!raw.parentId||!/^resource\/x-bb-(assignment|document)$/.test(WBCore.handler(raw)))continue;
+      const prior=records[raw.id];
+      // Keep the same type of direct URL for an existing attachment. Otherwise
+      // changing from an API download to a native link would look like an edit.
+      if(prior&&!prior.nativeAttachments&&prior.nodes?.some(n=>n.id.includes(':attachment:')))continue;
+      if(!groups.has(raw.parentId))groups.set(raw.parentId,[]);
+      groups.get(raw.parentId).push(raw);
+    }
+    for(const [parent,items] of groups){
+      const previouslyNative=items.some(raw=>records[raw.id]?.nativeAttachments);
+      if(!previouslyNative&&(items.length<3||full))continue;
+      const path='/webapps/blackboard/content/listContent.jsp?'+new URLSearchParams({
+        course_id:cid,content_id:parent,includeInActivityTracking:'false'
+      });
+      const request=this.request(path,{kind:'folder_links',json:false,cache:false}).then(row=>
+        row.status===200?WBCore.folderAttachments(row.text,items,this.origin):new Map()
+      ).catch(error=>{
+        if(error.auth)this.expire();
+        return new Map();
+      });
+      for(const item of items)reads.set(item,request);
+    }
+    return reads;
+  }
+  canHaveAttachments(parent,previous){
+    // Learn's public attachment API supports files, documents and Classic
+    // assignments. Continue probing unfamiliar handlers and known attachments.
+    return parent.kind==='file'||!/^resource\//i.test(parent.handler)||
+      /^resource\/x-bb-(document|assignment)$/i.test(parent.handler)||
+      previous?.nodes?.some(n=>n.id.includes(':attachment:'));
+  }
+  bulkDetails(course,changed,inv,full){
+    const groups=new Map(),reads=new Map();
+    if(full||!inv.sources)return reads;
+    for(const row of changed){
+      const path=inv.sources.get(String(row.id));
+      if(!path?.startsWith('/learn/api/public/v1/'))continue;
+      // A single native listing supplies the description and file reference
+      // for many public rows. Avoid that request for isolated edits.
+      if(!row.contentHandler?.file?.fileName&&row.title&&(row.body!=null||row.description!=null))continue;
+      if(!groups.has(path))groups.set(path,[]);
+      groups.get(path).push(row);
+    }
+    for(const [path,items] of groups){
+      if(items.length<2)continue;
+      const url=new URL(path.replace('/api/public/v1/','/api/v1/'),this.origin);
+      url.searchParams.set('includeInActivityTracking','false');
+      const read=this.listing(url.pathname+url.search,null,'bulk').then(result=>{
+        const data=new Map(result.items.map(item=>[String(item.id),item]));
+        const matched=new Map();
+        for(const raw of items){
+          const item=WBCore.bulkItem(raw,data.get(String(raw.id)),course.id);
+          if(item)matched.set(raw,item);
+        }
+        return matched;
+      });
+      for(const row of items)reads.set(row,read);
+    }
+    return reads;
+  }
   async course(course,full,retry){
     const cid=course.id,id=encodeURIComponent(cid),base=`/learn/api/public/v1/courses/${id}/contents`,old=this.model.cache[cid]||{records:{}};
-    const inv=this.inventories?.get(cid)||await this.inventory(course);
-    const records=structuredClone(old.records||{}),seen=new Set(),pathItems=[...inv.items];
+    const inv=this.inventories?.get(cid)||await this.inventory(course,{full});
+    const records={...old.records},seen=new Set(),pathItems=[...inv.items],texts=[];
     const failures=[...(inv.failures||(inv.complete?[]:[{item_id:'',scope:'course',reason:inv.reason}]))];let complete=inv.complete;
+    const needText=record=>{
+      if(record.nodes.some(n=>this.canReadText(n)))texts.push(record);
+      else record.textFiles=[];
+    };
+    // Start all changed records but let the shared queue bound actual fetches.
+    // A selected assignment can therefore jump ahead even in a very large course.
+    const changed=[];
     for(const raw of inv.items){
-      this.check();const iid=String(raw.id),previous=records[iid],rev=WBCore.revision(raw);seen.add(iid);
-      const folder=raw.hasChildren||/folder|lesson/.test(WBCore.handler(raw))||previous?.nodes?.[0]?.kind==='folder';
-      const descriptionVersion=folder?2:1;
-      if(!full&&previous?.verified&&previous.description_version===descriptionVersion&&rev&&JSON.stringify(previous.revision)===JSON.stringify(rev)){
-        previous.textFiles??=await this.captureTextFiles(previous.nodes);
-        previous.missing=0;this.model.stats.reused++;continue;
-      }
-      let item=raw,detailStatus,detailReason='Item details could not be read.',verified=true;
-      if(!item.title||(folder&&item.body==null&&item.description==null)){
-        // Some listings omit the folder description even when they include
-        // its title. Keep the browsable listing if optional details are absent.
-        try{
-          const detail=await this.request(base+'/'+encodeURIComponent(iid)+'?includeInActivityTracking=false');
-          detailStatus=detail.status;
-          if(detail.status===200&&String(detail.data?.id)===iid)item={...raw,...detail.data};
-          else verified=false;
-        }catch(error){if(error.auth||this.cancelled)throw error;verified=false;detailReason='The connection failed or timed out while reading item details.';}
-        if(!verified&&raw.title&&detailStatus===404&&!previous?.nodes?.some(n=>n.folder_link))verified=true;
-        if(!verified){
-          complete=false;failures.push({item_id:iid,scope:'details',reason:detailReason,status:detailStatus});
-          if(previous||!raw.title)continue;
-        }
-      }
-      pathItems.push({...raw,...item});
-      const parent=WBCore.node(item,cid,this.origin),nodes=[parent];
-      if(parent.kind==='folder'){
-        for(const link of parent.attachments){
-          const suffix=/\.([a-z0-9]{1,8})$/i;
-          const extension=(link.name.match(suffix)||new URL(link.url).pathname.match(suffix))?.[1]?.toLowerCase()||'';
-          nodes.push({id:parent.id+':link:'+link.url,course_id:cid,source_id:iid,parent_id:parent.id,folder_link:true,
-            name:link.name,url:link.url,kind:'file',extension,size:null,date_ts:parent.date_ts});
-        }
-      }else{
-        const result=await this.listing(base+'/'+encodeURIComponent(iid)+'/attachments');
-        if(result.complete){for(const attachment of result.items){const node=WBCore.attachment(attachment,parent,this.origin);if(node){nodes.push(node);if(parent.kind==='assignment'&&!parent.attachments.some(a=>a.url===node.url))parent.attachments.push({name:node.name,url:node.url});}}}
-        else if(parent.kind==='file'){verified=false;complete=false;failures.push({item_id:iid,scope:'attachments',reason:result.reason,status:result.status});}
-        for(const [index,link] of (parent.attachments||[]).entries()){
-          if(nodes.some(n=>n!==parent&&n.url===link.url))continue;
-          const work=WBCore.isWork(link.url),extension=(new URL(link.url).pathname.match(/\.([a-z0-9]{1,8})$/i)||[])[1]||'';
-          nodes.push({id:parent.id+':embedded:'+index,course_id:cid,source_id:iid,parent_id:parent.parent_id,name:link.name,url:link.url,kind:work?'assignment':extension||/\/bbcswebdav\/|\/attachments\//.test(link.url)?'file':'link',extension,size:null,date_ts:parent.date_ts});
-        }
-        if(parent.kind==='file'&&nodes.some(n=>n.id!==parent.id&&n.kind==='file'))nodes.shift();
-      }
-      if(!verified&&previous){records[iid]={...previous,verified:false,missing:0};continue;}
-      const oldNodes=new Map((previous?.nodes||[]).map(n=>[n.url,n]));
-      for(const n of nodes){const prior=oldNodes.get(n.url);if(prior&&JSON.stringify(previous?.revision)===JSON.stringify(rev)){n.size=prior.size;n.size_checked=prior.size_checked;}}
-      const textFiles=await this.captureTextFiles(nodes);
-      const fileDescription=nodes[0]!==parent?{description:parent.description,description_html:parent.description_html}:null;
-      records[iid]={revision:rev,verified,nodes,missing:0,description_version:descriptionVersion,textFiles,fileDescription};this.model.stats[previous?'changed':'added']++;
+      const iid=String(raw.id),previous=records[iid];seen.add(iid);
+      if(!full&&this.reusable(raw,previous)){
+        records[iid]={...previous,missing:0};
+        if(!previous.textFiles)needText(records[iid]);
+        this.model.stats.reused++;
+      }else changed.push(raw);
     }
-    if(complete){for(const iid of Object.keys(records)){if(seen.has(iid))continue;records[iid].missing=(records[iid].missing||0)+1;if(records[iid].missing>=2){delete records[iid];this.model.stats.removed++;}else this.model.stats.pending_removal++;}}
-    else for(const [iid,prior] of Object.entries(old.records||{}))if(records[iid])records[iid].missing=prior.missing||0;
-    this.model.cache[cid]={records,complete,inventory_complete:inv.complete,reasons:[...new Set(failures.map(f=>f.reason))],failures:WBCore.contentFailures(cid,pathItems,old.records,failures),checked:Date.now()};
-    this.model.nodes=this.model.nodes.filter(n=>n.course_id!==cid).concat(Object.values(records).flatMap(r=>r.nodes));
-    this.model.deadlines=WBCore.classify(this.model.deadlines||[],this.model.nodes,this.model.cache);
+    const bulk=this.bulkDetails(course,changed,inv,full);
+    const folderReads=this.folderReads(cid,changed,records,full);
+    const resolveItems=this.parallel(changed,async raw=>{
+      this.check();
+      const iid=String(raw.id),previous=records[iid],rev=WBCore.revision(raw);
+      const folder=raw.hasChildren||/folder|lesson/.test(WBCore.handler(raw))||previous?.nodes?.[0]?.kind==='folder';
+      let item=bulk.has(raw)?(await bulk.get(raw)).get(raw)||raw:raw;
+      const file=/x-bb-file/.test(WBCore.handler(item))||item.fileName;
+      const work=WBCore.isWork(item.url,WBCore.handler(item));
+      let verified=true;
+      if(!item.title||((folder||work||file||/x-bb-document/.test(WBCore.handler(item)))&&
+            !item.bodyChecked&&item.body==null&&item.description==null)){
+        let detail,reason='Item details could not be read.';
+        try{detail=await this.itemDetail(cid,iid);}
+        catch(error){if(error.auth||this.cancelled)throw error;reason='The connection failed or timed out while reading item details.';}
+        if(detail?.status===200&&String(detail.data?.id)===iid&&(!detail.data.courseId||detail.data.courseId===cid)){
+          // A click may have prefetched the item before this inventory. Do not
+          // label that body as the new revision if another edit intervened.
+          if(rev&&WBCore.revision(detail.data)&&!this.sameRevision(detail.data,rev)){
+            verified=false;reason='This item changed while Blackboard was loading it.';
+          }
+          item={...item,...detail.data};
+        }else if(!item.title||detail?.status!==404||previous?.fileDescription?.description_html||
+          previous?.nodes?.some(n=>n.folder_link||n.description_html))verified=false;
+        if(!verified){
+          complete=false;
+          failures.push({item_id:iid,scope:'details',reason,status:detail?.status});
+          if(previous){records[iid]={...previous,verified:false,missing:0};return;}
+          if(!item.title)return;
+        }
+      }
+      pathItems.push(item);
+      const parent=this.prepared?.get(item)||WBCore.node(item,cid,this.origin);
+      const embeddedFile=item.bulkAttachment&&parent.kind==='file'&&
+        !(previous?.nodes?.filter(n=>n.id.includes(':attachment:')).length>1);
+      if(parent.kind==='assignment'&&item!==raw)this.preview(cid,iid,this.linkNodes(parent,[]));
+      let attachments=[],nativeAttachments=false;
+      const listed=folderReads.has(raw)?(await folderReads.get(raw)).get(raw):null;
+      const upgrade=!full&&!previous?.resource_version&&this.reusable(raw,previous,false);
+      const retained=upgrade?previous.nodes.filter(n=>n.id.includes(':attachment:')):[];
+      this.check();
+      if(embeddedFile){
+        attachments=[item.bulkAttachment];
+        this.queue.metrics.bulk_files=(this.queue.metrics.bulk_files||0)+1;
+      }else if(retained.length){
+        attachments=retained.map(n=>({id:WBCore.fileKey(n).slice('attachment:'.length),fileName:n.name,url:n.url,size:n.size}));
+      }else if(parent.kind!=='folder'&&this.canHaveAttachments(parent,previous)){
+        const suspectEmpty=!listed?.length&&previous?.nodes?.some(n=>n.id.includes(':attachment:'));
+        if(listed&&!suspectEmpty&&!full){
+          attachments=listed;nativeAttachments=true;
+          this.queue.metrics.folder_items=(this.queue.metrics.folder_items||0)+1;
+        }else{
+          const result=await this.listing(base+'/'+encodeURIComponent(iid)+'/attachments');
+          if(result.complete){
+            attachments=result.items;
+            if(listed&&listed.length===attachments.length&&listed.every((a,i)=>a.fileName===attachments[i].fileName)){
+              attachments=listed;nativeAttachments=true;
+            }
+          }else if(parent.kind==='file'||previous?.nodes?.some(n=>n.id.includes(':attachment:'))||
+              ![400,404].includes(result.status)){
+            verified=false;complete=false;failures.push({item_id:iid,scope:'attachments',reason:result.reason,status:result.status});
+          }
+        }
+      }
+      if(!verified&&previous){records[iid]={...previous,verified:false,missing:0};return;}
+      const nodes=this.linkNodes(parent,attachments);
+      const oldNodes=new Map((previous?.nodes||[]).map(n=>[n.url,n]));
+      for(const n of nodes){
+        const prior=oldNodes.get(n.url);
+        if(!full&&prior&&this.sameRevision(raw,previous.revision)){n.size=prior.size;n.size_checked=prior.size_checked;}
+      }
+      const fileDescription=nodes[0]!==parent?{description:parent.description,description_html:parent.description_html}:null;
+      const record={revision:rev,verified,nodes,nativeAttachments,resource_version:1,missing:0,description_version:parent.kind==='folder'?2:1,fileDescription};
+      // A partially accessible course may not have a successful cursor yet.
+      // Re-read records edited during this scan on their next observation.
+      if(inv.started&&WBCore.stamp(raw.modified)>=inv.started-1)record.boundaryEdit=true;
+      records[iid]=record;
+      needText(record);
+      this.model.stats[previous?'changed':'added']++;
+      this.preview(cid,iid,nodes);
+    },changed.length);
+    // A detail failure can finish an item before it consults its shared
+    // folder response. Keep those reads inside this course and refresh lease.
+    await this.join([resolveItems,...new Set(bulk.values()),...new Set(folderReads.values())]);
+    if(complete){
+      for(const iid of Object.keys(records)){
+        if(seen.has(iid))continue;
+        const missing=(records[iid].missing||0)+1;
+        if(missing>=2){delete records[iid];this.model.stats.removed++;}
+        else{records[iid]={...records[iid],missing};this.model.stats.pending_removal++;}
+      }
+    }else for(const [iid,prior] of Object.entries(old.records||{}))if(records[iid])records[iid].missing=prior.missing||0;
+    const commit=()=>{
+      this.check();
+      this.model.cache[cid]={records,complete,inventory_complete:inv.complete,latest:inv.latest,
+        recursive:inv.recursive,walkFolders:inv.walkFolders,emptyFolders:inv.emptyFolders,cursor:complete?inv.cursor:old.cursor,
+        reasons:[...new Set(failures.map(f=>f.reason))],failures:WBCore.contentFailures(cid,pathItems,old.records,failures),checked:Date.now()};
+      this.model.nodes=this.model.nodes.filter(n=>n.course_id!==cid).concat(Object.values(records).flatMap(r=>r.nodes));
+      if(changed.length||this.previews?.has(cid)||Object.keys(old.records).length!==Object.keys(records).length)this.contentChanged(cid);
+      this.previews?.delete(cid);
+      this.pendingCourses?.delete(cid);
+      this.dirtyCourses?.add(cid);
+      this.commits=(this.commits||0)+1;
+      this.job.revision++;
+      this.scheduleCheckpoint();
+    };
+    // Publish direct links first. Only the verified cache participates in
+    // notifications, so delayed text cannot turn one edit into two changes.
+    if(!texts.length){commit();return;}
+    let remaining=texts.length;
+    const tasks=texts.map(record=>async()=>{
+      record.textFiles=await this.captureTextFiles(record.nodes);
+      if(--remaining===0)commit();
+    });
+    if(this.textTasks)this.textTasks.push(...tasks);
+    else await this.parallel(tasks,task=>task());
   }
   collectNotifications(){
     WBCore.pruneNotifications(this);
     const feed=this.model.content_notifications||=[];
     if(!this.notificationBaseline)return feed;
-    const current=WBCore.contentSnapshot(this.model,this.origin);
-    for(const change of WBCore.contentChanges(this.notificationBaseline,this.model,this.origin,current)){
+    // An in-flight preview does not change the comparison baseline. Only
+    // inspect courses that committed since the previous dashboard poll.
+    const model=this.running&&this.dirtyCourses?
+      {...this.model,courses:this.model.courses.filter(c=>this.dirtyCourses.has(c.id))}:this.model;
+    if(!model.courses.length)return feed;
+    this.dirtyCourses?.clear();
+    const current=WBCore.contentSnapshot(model,this.origin);
+    for(const change of WBCore.contentChanges(this.notificationBaseline,model,this.origin,current)){
       feed.unshift({...change,item_id:change.id,id:crypto.randomUUID(),detected:Date.now()});
     }
     // Compare each subsequent edit with the last observed version, including
@@ -439,8 +987,14 @@ globalThis.WBCrawler = class {
     }
     return feed;
   }
-  state(){
-    const result=WBCore.presentation(this.model,this.settings,this.job,this.origin),read=new Set(this.settings.acknowledged_notifications||[]);
+  state(token){
+    // A token belongs to one in-memory, authenticated snapshot. Pollers get
+    // whole replacement courses so removals and moves need no special rules.
+    const incremental=token?.key===this.contentKey&&Number.isInteger(token.revision)&&token.revision>=0&&token.revision<=this.contentRevision;
+    const changed=incremental?new Set([...this.contentUpdates].filter(([,v])=>v>token.revision).map(([id])=>id)):null;
+    const result=WBCore.presentation(this.visibleModel(),this.settings,this.job,this.origin,changed),read=new Set(this.settings.acknowledged_notifications||[]);
+    result.content_token={key:this.contentKey,revision:this.contentRevision};
+    if(changed)result.content_courses=[...changed];
     result.auth_required=!!this.job.auth_required;
     result.content_notifications=this.collectNotifications().map(({revision_key,details,...notice})=>{
       const version=details?.after||details?.before||(revision_key&&WBCore.legacyNoticeDetails({...notice,revision_key}));
@@ -480,14 +1034,14 @@ globalThis.WBCrawler = class {
       if(!notice||this.job.auth_required)throw Error('This notification is no longer available.');
       return notice.details||WBCore.legacyNoticeDetails(notice);
     }
-    if(path==='/api/state'){await this.progress();return this.state();}
+    if(path==='/api/state'){await this.progress();return this.state(body?.content_token);}
     if(path==='/api/progress')return this.progress();
     if(path==='/api/session'){
       await this.verify();
       return {auth_required:!!this.job.auth_required,notification_cutoff:Date.now()-WBCore.notificationLifetime};
     }
     if(path==='/api/refresh')return this.refresh({full:body.full===true,retry_failed:body.retry_failed===true});
-    if(path==='/api/cancel'){this.cancel();return this.job;}
+    if(path==='/api/cancel'){this.flushOnCancel=true;this.cancel();return this.job;}
     if(path==='/api/content'){const s=this.state();return {content_nodes:s.content_nodes,content_loaded:true,content_notice:s.content_notice,content_health:s.content_health,files_indexed:s.files_indexed,revision:s.revision};}
     if(path==='/api/course')return {course_pages:this.state().course_pages};
     if(path==='/api/open'){await this.verify();return this.remote({type:'open',url:WBCore.safeURL(body.url,this.origin)});}
@@ -522,7 +1076,11 @@ globalThis.WBCrawler = class {
         const filter={id:crypto.randomUUID(),name:raw.name.trim().slice(0,120),course_ids};
         this.settings.custom_filters=[...(this.settings.custom_filters||[]),filter];this.settings.active_custom_filter=filter.id;
       }
-      this.updateRanks();this.settingsUpdated=Date.now();await this.save(true);return this.state();
+      this.updateRanks();this.settingsUpdated=Date.now();
+      // An owner can publish a new notice between checkpoints. Save its
+      // evidence with the acknowledgment or pruning would discard the read ID.
+      const includeFeed=this.running&&Object.hasOwn(body,'acknowledge_notifications');
+      await this.save(!includeFeed);return this.state();
     }
     if(path==='/api/assignments'){
       if(!Array.isArray(body.ids)||body.ids.length>10000)throw Error('Invalid assignment selection.');
@@ -534,11 +1092,11 @@ globalThis.WBCrawler = class {
     }
     if(path==='/api/storage/clear'){
       if(this.running||this.external)throw Error('Cancel refresh before clearing cached data.');
-      await this.remote({type:'clear',user:this.user});this.model={user:this.user,courses:[],nodes:[],deadlines:[],grades:[],cache:{}};this.notificationBaseline=null;await this.save();return {ok:true};
+      await this.remote({type:'clear',user:this.user});this.model={user:this.user,courses:[],nodes:[],deadlines:[],grades:[],cache:{}};this.notificationBaseline=null;this.resetContentVersion();await this.save();return {ok:true};
     }
     if(path==='/api/download'){
       if(body.folders?.length||body.ids?.length!==1)throw Error('This preview opens one selected file in Blackboard. Folder ZIP downloads are available in the desktop app.');
-      const node=this.model.nodes.find(n=>n.id===body.ids[0]);if(!node||node.kind!=='file')throw Error('Select one file.');await this.verify();await this.remote({type:'open',url:node.url});return {ok:true,message:'Opened the file in Blackboard; use your browser to save it.'};
+      const node=this.visibleModel().nodes.find(n=>n.id===body.ids[0]);if(!node||node.kind!=='file')throw Error('Select one file.');await this.verify();await this.remote({type:'open',url:node.url});return {ok:true,message:'Opened the file in Blackboard; use your browser to save it.'};
     }
     if(path==='/api/download/cancel')return {ok:true};
     throw Error('This action is not available in the extension preview.');

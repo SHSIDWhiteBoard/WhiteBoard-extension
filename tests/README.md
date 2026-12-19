@@ -17,5 +17,6 @@ These guides describe maintained Git files. Generated builds, environments, cach
 | [extension_runtime.cjs](extension_runtime.cjs) | Regression checks for extension runtime. |
 | [grades_sort.cjs](grades_sort.cjs) | Regression checks for grades sort. |
 | [README.md](README.md) | Directory purpose, maintained-entry inventory, and usage instructions. |
+| [refresh_pipeline.cjs](refresh_pipeline.cjs) | Regression checks for refresh pipeline. |
 | [ui_state.cjs](ui_state.cjs) | Regression checks for ui state. |
 <!-- END DIRECTORY GUIDE -->
