@@ -132,30 +132,31 @@ async function loadState() {
   const generation = pollGen;
   const previous = state;
   const token = previous?.extension && previous.content_loaded && previous.content_token;
-  const next = await api("/api/state", token ? { content_token: token, calendar_references: true } : {});
+  const compact = token || globalThis.location?.protocol === "chrome-extension:";
+  const next = await api("/api/state", compact ? { content_token: token, calendar_references: true } : {});
   if (generation !== pollGen) return;
   if (Array.isArray(next.content_courses) && token && next.content_token?.key === token.key) {
     const changed = new Set(next.content_courses);
     next.content_nodes = changed.size
       ? previous.content_nodes.filter(node => !changed.has(node.course_id)).concat(next.content_nodes)
       : previous.content_nodes;
-    if (next.calendar_references) {
-      next.calendar.forEach((day, i) => {
-        if (!day.cached_details) return;
-        const cached = previous.calendar[i];
-        if (cached && cached.id === day.id && cached.course_id === day.course_id) {
-          day.description = cached.description;
-          day.description_html = cached.description_html;
-          day.attachments = cached.attachments;
-        }
-        delete day.cached_details;
-      });
-      next.assignments = next.calendar.filter(day => day.kind === "assignment");
-      next.home_due = next.home_due.map(index => next.calendar[index]);
-      for (const page of Object.values(next.course_pages)) page.upcoming = page.upcoming.map(index => next.calendar[index]);
-      delete next.calendar_references;
-    }
     delete next.content_courses;
+  }
+  if (next.calendar_references) {
+    next.calendar.forEach((day, i) => {
+      if (!day.cached_details) return;
+      const cached = previous.calendar[i];
+      if (cached && cached.id === day.id && cached.course_id === day.course_id) {
+        day.description = cached.description;
+        day.description_html = cached.description_html;
+        day.attachments = cached.attachments;
+      }
+      delete day.cached_details;
+    });
+    next.assignments = next.calendar.filter(day => day.kind === "assignment");
+    next.home_due = next.home_due.map(index => next.calendar[index]);
+    for (const page of Object.values(next.course_pages)) page.upcoming = page.upcoming.map(index => next.calendar[index]);
+    delete next.calendar_references;
   }
   state = next;
   pageSize = state.page_size || 10;

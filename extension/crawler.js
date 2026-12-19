@@ -1156,15 +1156,15 @@ globalThis.WBCrawler = class {
   }
   dashboard(token){
     const result=this.state(token);
-    if(!result.content_courses)return result;
-    // Chrome serializes references as duplicate JSON at both message hops.
+    // Chrome serializes references as duplicate JSON at both message hops,
+    // including on the first visit when there is no incremental token.
     // Reuse each date once across Home, Assignments and the course pages.
     const indexes=new Map(result.calendar.map((day,i)=>[day,i]));
     result.home_due=result.home_due.map(day=>indexes.get(day));
     for(const page of Object.values(result.course_pages))page.upcoming=page.upcoming.map(day=>indexes.get(day));
     delete result.assignments;
     result.calendar_references=true;
-    if(result.content_token.calendar===token.calendar){
+    if(result.content_courses&&result.content_token.calendar===token?.calendar){
       // The deadline array is replaced when the calendar changes. While it
       // stays the same, only a course update can change embedded instructions.
       const changed=new Set(result.content_courses);

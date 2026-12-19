@@ -115,6 +115,13 @@ async function progressive(){
   await until(()=>e.state().assignments[0].description==='Start with Chapter 2','Selected assignment was not promoted');
   assert.equal(e.model.cache.slow,undefined,'A preview must not become a saved record');
   const before=e.state();
+  const first=await e.action('/api/state',{calendar_references:true});
+  assert(!first.content_courses&&first.content_nodes.length);
+  assert(first.calendar_references&&!first.assignments);
+  assert.deepEqual(first.home_due,[0]);
+  assert.equal(first.calendar[0].description,'Start with Chapter 2');
+  assert.equal(JSON.stringify(first).split('Start with Chapter 2').length-1,3,
+    'One plain description, one HTML description and one searchable content row');
   const compact=await e.action('/api/state',{content_token:before.content_token,calendar_references:true});
   assert.equal(compact.assignments,undefined);
   assert.equal(compact.calendar[0].cached_details,true);
@@ -124,6 +131,7 @@ async function progressive(){
   slowCourse.resolve();
   await until(()=>e.model.cache.slow,'Slow course did not resolve');
   const updated=e.dashboard(before.content_token);
+  assert.deepEqual(e.dashboard().course_pages.slow.upcoming,[0]);
   assert(!updated.calendar[0].cached_details);
   assert.equal(updated.calendar[0].description,'Start with Chapter 2');
   assert(updated.calendar[0].attachments.some(a=>a.url.endsWith('/b/download')));
