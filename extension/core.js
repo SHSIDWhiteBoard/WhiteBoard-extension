@@ -297,7 +297,7 @@ globalThis.WBCore = (()=>{
         const links=new Map([...(raw.attachments||[]),...(work.attachments||[])].map(a=>[a.url,a]));
         return {...raw,kind:'assignment',classification_pending:false,content_id:work.source_id,handler:work.handler,url:work.url,
           description:work.description||raw.description,description_html:work.description_html||(!work.description?raw.description_html:''),
-          attachments:[...links.values()]};
+          details_available:!!work.details_available,attachments:[...links.values()]};
       }
       if(raw.classification_pending&&(work||cache[raw.course_id]?.inventory_complete))return {...raw,classification_pending:false};
       return raw;
@@ -488,7 +488,7 @@ globalThis.WBCore = (()=>{
       return {...row,url:row.kind==='assignment'?launch(origin,row.course_id,row.content_id,row.handler,row.url):row.url,course:c.name||'',fill:c.fill||'#f1f5f9',ink:c.ink||'#2563eb',border:palette[days<0?'overdue':days<1?'today':days<3?'soon':days<7?'week':'later'],
         when:date(row.ts),when_date:d?d.toLocaleDateString():'No date',day:d?`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`:'',
         day_label:d?dayLabel.format(d):'',iso:d?d.toISOString():'',time:d?timeLabel.format(d):'',all_day:d?d.getHours()===0&&d.getMinutes()===0:false,
-        assignment_id:row.kind==='assignment'?row.id:'',status,base_status:base,manual,auto_completed,ignored:ignored.has(row.id),finished:status==='submitted',countdown:'',submitted_ts:0,details_available:!!row.description||!!row.attachments?.length||!!model.cache?.[row.course_id]?.records?.[row.content_id]?.verified||!!job.links_checked};
+        assignment_id:row.kind==='assignment'?row.id:'',status,base_status:base,manual,auto_completed,ignored:ignored.has(row.id),finished:status==='submitted',countdown:'',submitted_ts:0,details_available:!!row.details_available||!!row.description||!!row.attachments?.length||!!model.cache?.[row.course_id]?.records?.[row.content_id]?.verified||!!job.links_checked};
     };
     const calendar=classify(model.deadlines||[],model.nodes||[],model.cache).map(decorate),assignments=calendar.filter(r=>r.kind==='assignment');
     const grades=(model.grades||[]).map(g=>{

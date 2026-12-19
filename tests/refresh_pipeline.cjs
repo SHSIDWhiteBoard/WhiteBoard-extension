@@ -231,6 +231,83 @@ async function foregroundDuringBulk(){
   console.log('An open assignment retains its instructions through late inventories and discards obsolete click responses.');
 }
 
+async function clickWhileAttachmentsLoad(){
+  for(const order of ['detail first','attachment first','changed']){
+    const {e}=fixture(),started=gate(),files=gate(),detail=gate();
+    const raw={...content('essay','assignment'),body:''};
+    const due={id:'work',courseId:'english',contentId:'essay',title:'Essay',type:'assignment'};
+    let reads=0;
+    e.firstList=async()=>({complete:true,items:[{id:'english',name:'English'}]});
+    e.courseGrades=async()=>[];
+    e.checkSizes=async()=>{};
+    e.request=async path=>{
+      const p=new URL(path,origin).pathname;
+      if(p.endsWith('/dueDateCalendarItems'))return json([due]);
+      if(p.includes('/calendars/'))return json([]);
+      if(p.endsWith('/contents'))return json([raw]);
+      if(p.endsWith('/attachments')){
+        started.resolve();
+        await files.wait;
+        return json([{id:'file',fileName:'handout.pdf'}]);
+      }
+      if(p.endsWith('/contents/essay')){
+        reads++;
+        await detail.wait;
+        return {status:200,data:{...raw,body:'Instructions',modified:order==='changed'?iso(current-1):raw.modified}};
+      }
+      assert.fail('Unexpected request');
+    };
+    await e.refresh();
+    await started.wait;
+    await e.action('/api/priority',{assignment:'work'});
+    assert.equal(reads,1);
+    if(order==='detail first'){
+      detail.resolve();
+      await until(()=>e.state().assignments[0].description==='Instructions','Click did not populate the open assignment');
+    }
+    files.resolve();
+    await new Promise(done=>setImmediate(done));
+    if(order!=='detail first')assert(!e.job.links_checked,'Link discovery skipped a requested description');
+    detail.resolve();
+    await e.running;
+    assert.equal(e.job.error,'');
+    assert.equal(e.state().assignments[0].description,order==='changed'?'':'Instructions');
+    assert.equal(e.model.cache.english.records.essay.nodes[0].description,order==='changed'?'':'Instructions');
+    assert(e.state().assignments[0].attachments.some(n=>n.url.endsWith('/file/download')));
+    assert.equal(reads,1);
+  }
+  console.log('Late assignment clicks share the attachment check and preserve the matching instructions.');
+}
+
+async function confirmedEmptyInstructions(){
+  const {e}=fixture(),other=gate();
+  e.firstList=async()=>({complete:true,items:[{id:'math',name:'Math'}]});
+  e.courseGrades=async()=>[];
+  e.checkSizes=async()=>{};
+  const due={id:'due',courseId:'math',contentId:'test',title:'Test',type:'assignment'};
+  const rows=['test','slow'].map(id=>({...content(id,'assignment'),body:''}));
+  let details=0;
+  e.request=async path=>{
+    const p=new URL(path,origin).pathname;
+    if(p.endsWith('/dueDateCalendarItems'))return json([due]);
+    if(p.includes('/calendars/'))return json([]);
+    if(p.endsWith('/contents'))return json(rows);
+    if(p.endsWith('/slow/attachments'))await other.wait;
+    if(p.endsWith('/attachments'))return json([]);
+    details++;
+    return {status:404};
+  };
+  await e.refresh();
+  await until(()=>e.state().assignments[0]?.details_available,'Confirmed empty instructions still showed a spinner');
+  assert(!e.job.links_checked);
+  await e.action('/api/priority',{assignment:'due'});
+  other.resolve();
+  await e.running;
+  assert.equal(e.job.error,'');
+  assert.equal(details,0);
+  console.log('Empty instructions stop loading before unrelated items in the same course finish.');
+}
+
 async function columnLinks(){
   const {e}=fixture(),course={id:'class',name:'Class'};
   const classWork=(id,gradeColumnId)=>({...content(id,'assignment'),title:'Quiz',body:'Task '+id,
@@ -859,6 +936,8 @@ async function upgrade(){
   await displayPriority();
   await progressive();
   await foregroundDuringBulk();
+  await clickWhileAttachmentsLoad();
+  await confirmedEmptyInstructions();
   await publicCalendar();
   await pendingReads();
   await columnLinks();

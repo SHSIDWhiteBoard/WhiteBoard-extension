@@ -85,16 +85,25 @@ globalThis.WBCrawler = class {
     }
     return this.detailRequests.get(key);
   }
+  async selectedDetail(cid,iid,revision){
+    // A click may overlap either the inventory or the attachment listing.
+    // Use the same read in both places, but never attach it to a different
+    // course or to a revision that arrived while the request was in flight.
+    let detail;
+    try{detail=await this.itemDetail(cid,iid);}
+    catch(error){if(error.auth||this.cancelled)throw error;return null;}
+    const raw=detail.data;
+    if(detail.status!==200||!raw?.id||String(raw.id)!==iid||raw.courseId&&raw.courseId!==cid)return null;
+    return revision&&WBCore.revision(raw)&&!this.sameRevision(raw,revision)?null:raw;
+  }
   async prioritizeAssignment(){
     const {cid,iid,assignment}=this.focus;
     if(!cid||!iid||!this.pendingCourses?.has(cid))return;
     const item=this.assignment(assignment),preview=this.previews.get(cid)?.get(iid);
-    if(item?.kind!=='assignment'||item.course_id!==cid||item.content_id!==iid||preview?.some(n=>n.description))return;
+    if(item?.kind!=='assignment'||item.course_id!==cid||item.content_id!==iid||preview?.some(n=>n.description||n.details_available))return;
     if(!preview&&this.model.cache[cid]?.records?.[iid]?.nodes?.some(n=>n.description))return;
-    const job=this.job,detail=await this.itemDetail(cid,iid);
-    if(job!==this.job||this.cancelled||detail.status!==200||String(detail.data?.id)!==iid||
-       (detail.data.courseId&&detail.data.courseId!==cid)||!this.pendingCourses.has(cid))return;
-    const raw=detail.data;
+    const job=this.job,raw=await this.selectedDetail(cid,iid);
+    if(!raw||job!==this.job||this.cancelled||!this.pendingCourses.has(cid))return;
     const parent=WBCore.node({...raw,title:raw.title||item.title,contentHandler:raw.contentHandler||item.handler||'assignment'},cid,this.origin);
     const current=this.previews.get(cid)?.get(iid);
     if(!current?.some(n=>n.description||n.id.includes(':attachment:')))this.preview(cid,iid,this.linkNodes(parent,[]));
@@ -1033,7 +1042,7 @@ globalThis.WBCrawler = class {
       let verified=true;
       const needsDetail=!item.title||((folder||work||file||/x-bb-document/.test(WBCore.handler(item)))&&
         !item.bodyChecked&&item.body==null&&item.description==null);
-      if(needsDetail||work&&this.detailRequests?.has(cid+':'+iid)){
+      if(needsDetail){
         let detail,reason='Item details could not be read.';
         try{detail=await this.itemDetail(cid,iid);}
         catch(error){if(error.auth||this.cancelled)throw error;reason='The connection failed or timed out while reading item details.';}
@@ -1041,13 +1050,10 @@ globalThis.WBCrawler = class {
           // A click may have prefetched the item before this inventory. Do not
           // label that body as the new revision if another edit intervened.
           if(rev&&WBCore.revision(detail.data)&&!this.sameRevision(detail.data,rev)){
-            if(needsDetail){verified=false;reason='This item changed while Blackboard was loading it.';}
-          }else if(needsDetail)item={...item,...detail.data};
-          // A bulk read and a selected public item can supply different
-          // description fields. Preserve all links for the same revision.
-          else item=WBCore.withDescriptions(item,detail.data);
-        }else if(needsDetail&&(!item.title||detail?.status!==404||previous?.fileDescription?.description_html||
-          previous?.nodes?.some(n=>n.folder_link||n.description_html)))verified=false;
+            verified=false;reason='This item changed while Blackboard was loading it.';
+          }else item={...item,...detail.data};
+        }else if(!item.title||detail?.status!==404||previous?.fileDescription?.description_html||
+          previous?.nodes?.some(n=>n.folder_link||n.description_html))verified=false;
         if(!verified){
           complete=false;
           failures.push({item_id:iid,scope:'details',reason,status:detail?.status});
@@ -1056,10 +1062,11 @@ globalThis.WBCrawler = class {
         }
       }
       pathItems.push(item);
-      const parent=this.prepared?.get(item)||WBCore.node(item,cid,this.origin);
+      let parent=this.prepared?.get(item)||WBCore.node(item,cid,this.origin);
       const embeddedFile=item.bulkAttachment&&parent.kind==='file'&&
         !(previous?.nodes?.filter(n=>n.id.includes(':attachment:')).length>1);
-      if(parent.kind==='assignment'&&item!==raw)this.preview(cid,iid,this.linkNodes(parent,[]));
+      if(parent.kind==='assignment'&&item!==raw&&(parent.description_html||!this.previews?.get(cid)?.get(iid)?.some(n=>n.description_html)))
+        this.preview(cid,iid,this.linkNodes(parent,[]));
       let attachments=[],nativeAttachments=false;
       const listed=folderReads.has(raw)?(await folderReads.get(raw)).get(raw):null;
       const upgrade=!full&&!previous?.resource_version&&this.reusable(raw,previous,false);
@@ -1089,6 +1096,15 @@ globalThis.WBCrawler = class {
         }
       }
       if(!verified&&previous){records[iid]={...previous,verified:false,missing:0};return;}
+      if(parent.kind==='assignment'&&!needsDetail&&this.detailRequests?.has(cid+':'+iid)){
+        // A public detail and a bulk listing can carry different links for
+        // the same assignment. Merge them after the last attachment wait.
+        const selected=await this.selectedDetail(cid,iid,rev);
+        if(selected)parent=WBCore.node(WBCore.withDescriptions(item,selected),cid,this.origin);
+      }
+      // Even an empty set of instructions can be final while other items
+      // in the course are pending. Do not start an untracked late lookup.
+      if(parent.kind==='assignment'&&verified)parent.details_available=true;
       const nodes=this.linkNodes(parent,attachments);
       const oldNodes=new Map((previous?.nodes||[]).map(n=>[n.url,n]));
       for(const n of nodes){
