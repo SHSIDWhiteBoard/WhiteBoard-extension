@@ -56,10 +56,17 @@ globalThis.WBCrawler = class {
     }
     this.focus={cid:typeof cid==='string'?cid:'',iid:typeof iid==='string'?iid:'',assignment};
     if(assignment&&this.running&&this.pendingCourses?.has(cid)){
-      const task=this.prioritizeAssignment().catch(error=>{if(error.auth)this.expire();});
-      this.foreground.add(task);
-      task.finally(()=>this.foreground.delete(task));
+      this.trackRead(this.prioritizeAssignment());
     }
+  }
+  trackRead(request){
+    // A clicked assignment or speculative listing can outlive the code
+    // that asked for it. Observe failures immediately and drain these reads
+    // before giving another tab the refresh lease.
+    const observed=request.catch(error=>{if(error.auth)this.expire();});
+    this.extraReads.add(observed);
+    observed.then(()=>this.extraReads.delete(observed));
+    return request;
   }
   assignment(id){
     const item=this.model.deadlines.find(d=>d.id===id);
@@ -239,8 +246,8 @@ globalThis.WBCrawler = class {
       const list=WBCore.rows(row.data);
       if(row.status!==200||list===null)return {items,complete:false,status:row.status,reason:row.status===403?'Blackboard denied access to this section.':row.status===200?'Blackboard returned an unsupported listing response.':`Could not verify this section (HTTP ${row.status}).`};
       for(const item of list){const id=String(item.id||item.itemSourceId||item.columnId||item.item?.id||item.column?.id||item.courseId||item.course?.id||'');if(!id||ids.has(id))return {items,complete:false,reason:'The listing changed during refresh or contains unsupported items.'};ids.add(id);items.push(item);if(items.length>5000)return {items:items.slice(0,5000),complete:false,reason:'Course exceeds the 5,000-item limit.'};}
-      if(onPage)onPage(list);
       next=row.data?.paging?.nextPage||row.data?.paging?.next||'';
+      if(onPage)onPage(list,!!next);
     }return {items,complete:!next,reason:next?'The listing exceeds the pagination limit.':''};
   }
   async firstList(paths){let last;for(const path of paths){last=await this.listing(path);if(last.complete)return last;}return last;}
@@ -383,7 +390,7 @@ globalThis.WBCrawler = class {
     this.inventories=new Map();this.excluded=new Set();
     this.lastWrite=this.started;this.forceCheckpoint=false;this.detailRequests=new Map();
     this.dirtyCourses=new Set();this.commits=0;this.savedCommits=0;
-    this.previews=new Map();this.prepared=new WeakMap();this.textTasks=[];this.pendingCourses=new Set();this.foreground=new Set();
+    this.previews=new Map();this.prepared=new WeakMap();this.textTasks=[];this.pendingCourses=new Set();this.extraReads=new Set();
     this.model.stats={reused:0,added:0,changed:0,removed:0,pending_removal:0};
     const previous=this.model.courses;
     let courses=previous,calendarRequests;
@@ -492,7 +499,7 @@ globalThis.WBCrawler = class {
     }finally{
       const errors=await Promise.all(gradeTasks);
       this.pendingCourses.clear();
-      await Promise.all(this.foreground);
+      await Promise.all(this.extraReads);
       for(const cid of this.previews.keys())this.contentChanged(cid);
       this.previews.clear();this.inventories.clear();this.detailRequests.clear();this.cache.clear();
       this.textTasks=null;this.prepared=null;
@@ -609,7 +616,17 @@ globalThis.WBCrawler = class {
     // If recursion was forbidden, go directly to the root and every accessible
     // branch on the next visit. Full refresh tries recursive access again.
     const useFolders=compact&&saved.walkFolders;
-    const [primary,delta]=await this.join([read(useFolders?plain:root),query&&saved.recursive&&!useFolders?changes(root):null]);
+    // Start a second paged listing while a large, active course is still
+    // sending the public inventory. Never prefetch inactive or cached courses.
+    let earlyBulk;
+    const prefetch=!full&&!saved&&this.extraReads&&this.pendingCourses?.has(cid);
+    const firstPages=(rows,more)=>{
+      publish?.(rows);
+      if(prefetch&&more&&!earlyBulk&&rows.some(r=>WBCore.modified(r)>=WBCore.yearAgo())&&
+          rows.filter(r=>this.bulkCandidate(r,false)).length>=2)
+        earlyBulk=this.trackRead(this.nativeListing(root));
+    };
+    const [primary,delta]=await this.join([read(useFolders?plain:root,firstPages),query&&saved.recursive&&!useFolders?changes(root):null]);
     let inv=primary;
     if(!inv.complete&&!useFolders){
       const fallback=await read(plain);
@@ -730,6 +747,7 @@ globalThis.WBCrawler = class {
       merge(result);
     });
     inv.started=started;inv.sources=sources;
+    if(earlyBulk&&inv.path===root)inv.earlyBulk=earlyBulk;
     inv.recursive=recursive;inv.walkFolders=useFolders||primary.status===403;
     inv.emptyFolders=[...empty].filter(id=>known.has(id));
     inv.cursor=inv.complete&&valid?started:saved?.cursor;
@@ -850,25 +868,49 @@ globalThis.WBCrawler = class {
       /^resource\/x-bb-(document|assignment)$/i.test(parent.handler)||
       previous?.nodes?.some(n=>n.id.includes(':attachment:'));
   }
+  bulkCandidate(row,full){
+    return !WBCore.handler(row)||!full&&
+      (row.contentHandler?.file?.fileName||!row.title||row.body==null&&row.description==null);
+  }
+  nativeListing(path){
+    const url=new URL(path.replace('/api/public/v1/','/api/v1/'),this.origin);
+    url.searchParams.set('includeInActivityTracking','false');
+    return this.listing(url.pathname+url.search,null,'bulk');
+  }
+  async singleFile(cid,raw){
+    // For one file a native detail can verify the description and the
+    // download ID in one read. On any mismatch use the public endpoints.
+    const path='/learn/api/v1/courses/'+encodeURIComponent(cid)+'/contents/'+encodeURIComponent(raw.id);
+    const result=new Map();
+    try{
+      const row=await this.request(path+'?includeInActivityTracking=false',{kind:'bulk',cache:false});
+      const item=row.status===200&&WBCore.bulkItem(raw,row.data,cid);
+      if(item?.bodyChecked&&item.bulkAttachment)result.set(raw,item);
+    }catch(error){if(error.auth||this.cancelled)throw error;}
+    return result;
+  }
   bulkDetails(course,changed,inv,full){
     const groups=new Map(),reads=new Map();
     if(!inv.sources)return reads;
     for(const row of changed){
       const path=inv.sources.get(String(row.id));
-      if(!path?.startsWith('/learn/api/public/v1/'))continue;
-      // A single native listing supplies the description and file reference
-      // for many public rows. Avoid that request for isolated edits.
-      if(WBCore.handler(row)&&(full||(!row.contentHandler?.file?.fileName&&row.title&&
-        (row.body!=null||row.description!=null))))continue;
+      if(!path?.startsWith('/learn/api/public/v1/')||!this.bulkCandidate(row,full))continue;
       if(!groups.has(path))groups.set(path,[]);
       groups.get(path).push(row);
     }
     for(const [path,items] of groups){
-      if(items.length<2&&!items.some(row=>!WBCore.handler(row)&&(row.hasGradebookColumns||
-        this.model.cache[course.id]?.records?.[row.id]?.nodes?.[0]?.kind==='assignment')))continue;
-      const url=new URL(path.replace('/api/public/v1/','/api/v1/'),this.origin);
-      url.searchParams.set('includeInActivityTracking','false');
-      const read=this.listing(url.pathname+url.search,null,'bulk').then(result=>{
+      const early=path===inv.path&&inv.earlyBulk;
+      if(!early&&items.length===1){
+        const row=items[0];
+        if(!full&&WBCore.handler(row)==='resource/x-bb-file'&&row.title&&row.contentHandler.file?.fileName&&
+            row.body==null&&row.description==null){
+          reads.set(row,this.singleFile(course.id,row));
+          continue;
+        }
+        if(WBCore.handler(row)||!(row.hasGradebookColumns||
+          this.model.cache[course.id]?.records?.[row.id]?.nodes?.[0]?.kind==='assignment'))continue;
+      }
+      const read=(early||this.nativeListing(path)).then(result=>{
         const data=new Map(result.items.map(item=>[String(item.id),item]));
         const matched=new Map();
         for(const raw of items){
@@ -903,6 +945,16 @@ globalThis.WBCrawler = class {
     }
     const bulk=this.bulkDetails(course,changed,inv,full);
     const folderReads=this.folderReads(cid,changed,records,full);
+    const attachmentReads=new Map(),attachmentsFor=raw=>this.listing(base+'/'+encodeURIComponent(raw.id)+'/attachments');
+    for(const raw of changed){
+      // Document and assignment attachments are independent of the body.
+      // A grouped folder read or a cache upgrade may already cover them.
+      if(raw.hasChildren||folderReads.has(raw)||!/^resource\/x-bb-(assignment|document)$/.test(WBCore.handler(raw)))continue;
+      if(!bulk.has(raw)&&raw.title&&(raw.body!=null||raw.description!=null))continue;
+      const prior=records[raw.id];
+      if(!full&&!prior?.resource_version&&this.reusable(raw,prior,false)&&prior.nodes.some(n=>n.id.includes(':attachment:')))continue;
+      attachmentReads.set(raw,attachmentsFor(raw));
+    }
     const resolveItems=this.parallel(changed,async raw=>{
       this.check();
       const iid=String(raw.id),previous=records[iid],rev=WBCore.revision(raw);
@@ -953,7 +1005,7 @@ globalThis.WBCrawler = class {
           attachments=listed;nativeAttachments=true;
           this.queue.metrics.folder_items=(this.queue.metrics.folder_items||0)+1;
         }else{
-          const result=await this.listing(base+'/'+encodeURIComponent(iid)+'/attachments');
+          const result=await (attachmentReads.get(raw)||attachmentsFor(raw));
           if(result.complete){
             attachments=result.items;
             if(listed&&listed.length===attachments.length&&listed.every((a,i)=>a.fileName===attachments[i].fileName)){
@@ -982,9 +1034,8 @@ globalThis.WBCrawler = class {
       this.model.stats[previous?'changed':'added']++;
       this.preview(cid,iid,nodes);
     },changed.length);
-    // A detail failure can finish an item before it consults its shared
-    // folder response. Keep those reads inside this course and refresh lease.
-    await this.join([resolveItems,...new Set(bulk.values()),...new Set(folderReads.values())]);
+    // Wait for overlapping reads even when an earlier detail check failed.
+    await this.join([resolveItems,...new Set(bulk.values()),...new Set(folderReads.values()),...attachmentReads.values()]);
     if(complete){
       for(const iid of Object.keys(records)){
         if(seen.has(iid))continue;

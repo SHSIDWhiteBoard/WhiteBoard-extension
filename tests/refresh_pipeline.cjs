@@ -350,6 +350,105 @@ async function bulkFiles(){
   console.log('Bulk file IDs match the verified item, parent, handler, name and course or fall back individually.');
 }
 
+async function singleFiles(){
+  const course={id:'science'},file={...content('notes'),title:'Class notes',
+    contentHandler:{id:'resource/x-bb-file',file:{fileName:'Notes.pdf'}}};
+  const native={...file,courseId:course.id,body:{rawText:'Native notes'},
+    contentDetail:{'resource/x-bb-file':{file:{fileName:'Notes.pdf',existingFileReference:'_23_1',url:'https://ignore.invalid'}}}};
+  for(const mode of ['match','other','no-body','denied','offline','full']){
+    const {e}=fixture(),calls=[];
+    e.request=async path=>{
+      const u=new URL(path,origin),p=u.pathname;
+      calls.push(u);
+      if(p.endsWith('/contents'))return json([file]);
+      if(p.endsWith('/attachments'))return json([{id:'_56_1',fileName:'Notes.pdf'}]);
+      if(p.includes('/public/'))return {status:200,data:{...file,body:'Public notes'}};
+      if(mode==='denied')return {status:403};
+      if(mode==='offline')throw Error('Network error');
+      const data=mode==='other'?{...native,courseId:'other'}:mode==='no-body'?{...native,body:null}:native;
+      return {status:200,data};
+    };
+    await e.course(course,mode==='full');
+    const lookedUp=calls.filter(u=>u.pathname.includes('/api/v1/'));
+    assert.equal(lookedUp.length,mode==='full'?0:1);
+    if(lookedUp.length){
+      assert(lookedUp[0].pathname.endsWith('/contents/notes'));
+      assert.equal(lookedUp[0].searchParams.get('includeInActivityTracking'),'false');
+    }
+    const matched=mode==='match';
+    assert.equal(calls.filter(u=>u.pathname.endsWith('/attachments')).length,matched?0:1);
+    assert.equal(calls.length,matched?2:mode==='full'?3:4);
+    const record=e.model.cache.science.records.notes;
+    assert(record.verified);
+    assert.equal(record.fileDescription.description,matched?'Native notes':'Public notes');
+    assert(record.nodes[0].url.endsWith(matched?'/_23_1/download':'/_56_1/download'));
+    assert(!JSON.stringify(record).includes('ignore.invalid'));
+  }
+  console.log('A single file uses one matched detail read or falls back to verified public metadata.');
+}
+
+async function overlappedListings(){
+  for(const mode of ['complete','cancel','inactive']){
+    const {e,log}=fixture(),second=gate(),descriptions=gate(),calls=[];
+    const modified=mode==='inactive'?current-500*86400:current;
+    const rows=[content('essay','assignment',modified),content('notes','document',modified)];
+    e.firstList=async()=>({complete:true,items:[{id:'math',name:'Math'}]});
+    e.courseGrades=async()=>[];
+    e.checkSizes=async()=>{};
+    e.request=async path=>{
+      const u=new URL(path,origin),p=u.pathname;
+      if(p.includes('/calendars/'))return json([]);
+      if(p.includes('/api/v1/')){
+        calls.push('descriptions');
+        await descriptions.wait;
+        return json(rows.map(r=>({...r,body:'Body for '+r.id,courseId:'math'})));
+      }
+      if(p.endsWith('/attachments')){
+        calls.push('attachment');
+        return json([{id:'resource',fileName:'sample.pdf'}]);
+      }
+      if(!u.searchParams.has('offset')){
+        const page=json(rows);
+        page.data.paging={nextPage:path+'&offset=2'};
+        return page;
+      }
+      calls.push('next');
+      await second.wait;
+      return json([]);
+    };
+    await e.refresh();
+    await until(()=>calls.includes('next'),'Second inventory page did not start');
+    assert.equal(calls.includes('descriptions'),mode!=='inactive');
+    if(mode==='cancel')await e.action('/api/cancel',{});
+    second.resolve();
+    if(mode==='complete'){
+      await until(()=>calls.filter(v=>v==='attachment').length===2,'Attachments waited for the large description listing');
+      assert(!e.job.links_checked);
+      assert(!e.model.cache.math);
+    }else if(mode==='cancel'){
+      await new Promise(done=>setImmediate(done));
+      assert(!log.includes('release'),'A cancelled prefetch escaped its refresh lease');
+    }
+    descriptions.resolve();
+    await e.running;
+    assert.equal(log.at(-1),'release');
+    assert.equal(e.extraReads.size,0);
+    assert.equal(calls.filter(v=>v==='descriptions').length,mode==='inactive'?0:1);
+    if(mode==='complete'){
+      assert.equal(e.job.error,'');
+      assert.equal(calls.filter(v=>v==='attachment').length,2,'Do not repeat an overlapping read');
+      assert(e.job.links_checked);
+      assert.equal(e.model.nodes.filter(n=>n.url.endsWith('/resource/download')).length,2);
+      assert.equal(e.model.cache.math.records.essay.nodes[0].description,'Body for essay');
+    }else{
+      if(mode==='cancel')assert.match(e.job.error,/cancelled/);
+      assert(!e.model.cache.math);
+      assert(!calls.includes('attachment'));
+    }
+  }
+  console.log('Large courses overlap pagination, bodies and attachments while cancellation drains all reads.');
+}
+
 async function deniedFolders(){
   const {e}=fixture(),course={id:'math'};
   const row={...content('chapter','folder'),hasChildren:true};
@@ -538,6 +637,8 @@ async function upgrade(){
   await incompleteBoundary();
   await acknowledgeBetweenWrites();
   await bulkFiles();
+  await singleFiles();
+  await overlappedListings();
   await deniedFolders();
   await fallback();
 })().catch(error=>{console.error(error);process.exitCode=1;});
