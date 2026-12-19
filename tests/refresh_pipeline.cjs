@@ -94,6 +94,53 @@ async function progressive(){
   console.log('Calendar, slow course, foreground assignment, grades, file links and sizes progress independently.');
 }
 
+async function columnLinks(){
+  const {e}=fixture(),course={id:'class',name:'Class'};
+  const classWork=(id,gradeColumnId)=>({...content(id,'assignment'),title:'Quiz',body:'Task '+id,
+    contentHandler:{id:'resource/x-bb-assignment',gradeColumnId}});
+  const quiz=classWork('new','_41_1');
+  const rows=[classWork('old','_40_1'),quiz];
+  const survey={...content('survey'),title:'Survey',contentHandler:undefined,hasGradebookColumns:true,body:'Your answers',
+    url:origin+'/webapps/blackboard/execute/displayIndividualContent?course_id=class&content_id=survey'};
+  const audio={...content('media'),contentHandler:undefined,body:'Recording'};
+  const native=(row,type)=>({...row,courseId:'class',contentHandler:'resource/x-bb-'+type,
+    contentDetail:{'resource/x-bb-asmt-survey-link':{survey:{gradingColumn:{id:'_42_1',private:'private-field'}}}}});
+  const hidden=[native(survey,'asmt-survey-link'),native(audio,'audio')];
+  e.model.courses=[course];
+  const due=(itemSourceId,title,extra)=>({itemSourceId,title,calendarId:course.id,
+    itemSourceType:'blackboard.platform.gradebook2.GradableItem',...extra});
+  e.model.deadlines=WBCore.calendar([due('_41_1','Revised title'),due('_42_1','Feedback'),
+    due('_99_1','Quiz'),due('_40_1','Quiz',{contentId:'new'})],[course],origin);
+  const calls=[];
+  e.request=async path=>{
+    const p=new URL(path,origin).pathname;calls.push(p);
+    if(p.endsWith('/contents'))return json(p.includes('/public/')?[...rows,survey,audio]:hidden);
+    if(p.endsWith('/attachments'))return json([]);
+    assert.fail('Unexpected request');
+  };
+  await e.course(course,false);
+  const assignments=e.state().assignments;
+  assert.equal(assignments[0].content_id,'new');
+  assert.equal(assignments[0].description,'Task new');
+  assert.equal(assignments[1].content_id,'survey');
+  assert.equal(assignments[1].description,'Your answers');
+  assert.equal(assignments[1].url,origin+'/webapps/blackboard/content/launchAssessment.jsp?course_id=class&content_id=survey&mode=view');
+  for(const [kind,details,page] of [['asmt-test-link',{assessmentId:'exam'},'launchAssessment'],['forumlink',{discussionId:'board'},'launchLink']]){
+    const row={...survey,contentHandler:{id:'resource/x-bb-'+kind,...details}};
+    assert.equal(WBCore.node(row,'class',origin).url,origin+'/webapps/blackboard/content/'+page+'.jsp?course_id=class&content_id=survey&mode=view');
+    const urls=[survey.url+'&attempt_id=test',survey.url.replace('class','different'),origin+'/already-direct'];
+    for(const url of urls)assert.equal(WBCore.node({...row,url},'class',origin).url,url);
+  }
+  assert.equal(assignments[2].content_id,'','Do not open a different item with the same name');
+  assert.equal(assignments[3].content_id,'new','An explicit ID still wins over the grade column');
+  assert(!JSON.stringify(e.model).includes('private-field'));
+  assert(!calls.some(p=>/\/(survey|media)\/attachments/.test(p)));
+  assert.equal(WBCore.bulkItem(survey,native(survey,'file'),course.id),null);
+  assert.equal(WBCore.bulkItem(survey,{...hidden[0],title:'Another survey'},course.id),null);
+  assert.equal(WBCore.bulkItem(survey,{...hidden[0],courseId:'other'},course.id),null);
+  console.log('Grade-column matches disambiguate names and recover verified Classic survey links.');
+}
+
 async function pendingReads(){
   const {e,log}=fixture(),folder=gate(),arrived=gate();
   const rows=['one','two','three'].map(id=>({...content(id,'assignment'),parentId:'chapter'}));
@@ -371,6 +418,7 @@ async function upgrade(){
   await checkpoints();
   await progressive();
   await pendingReads();
+  await columnLinks();
   await incremental();
   await incompleteBoundary();
   await acknowledgeBetweenWrites();

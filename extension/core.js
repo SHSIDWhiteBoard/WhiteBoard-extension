@@ -59,10 +59,21 @@ globalThis.WBCore = (()=>{
   // Its other contentDetail fields (including grade information) stay private
   // to the response. Never persist them or use a URL provided by that object.
   function bulkItem(raw,native,cid){
-    const type=handler(raw);
-    if(!native||native.courseId!==cid||!raw.id||native.id!==raw.id||!type||handler(native)!==type||
+    const given=handler(raw),type=handler(native);
+    if(!native||native.courseId!==cid||!raw.id||native.id!==raw.id||
         (native.parentId||'')!==(raw.parentId||'')||(raw.title&&native.title!==raw.title))return null;
     const merged={...raw,title:raw.title||native.title};
+    if(given){
+      if(type!==given)return null;
+    }else{
+      // Classic surveys and media can have no public handler. Only supplement
+      // the known types on exact matches, never infer a file ID from a title.
+      if(!raw.title||!/^resource\/x-bb-(asmt-survey-link|audio|video|image)$/.test(type))return null;
+      merged.contentHandler={id:type};
+      const column=native.contentDetail?.[type]?.survey?.gradingColumn?.id;
+      if(type==='resource/x-bb-asmt-survey-link'&&typeof column==='string'&&/^_\d+_\d+$/.test(column))
+        merged.contentHandler.gradeColumnId=column;
+    }
     const body=rawHTML(native.body),description=rawHTML(native.description);
     if(body||description||native.body&&typeof native.body==='object'&&Object.hasOwn(native.body,'rawText')){
       merged.body=rawHTML(raw.body)||body;
@@ -110,6 +121,7 @@ globalThis.WBCore = (()=>{
     const event=/personal|event|calendarentry/i.test(source)||raw.userCreated===true;
     return {id:String(pick(raw,'id','itemId','uuid','itemSourceId')||cid+':'+title+':'+ts),course_id:cid,content_id:iid,title,ts,
       kind:work?'assignment':'other',classification_pending:!work&&!!cid&&!event,
+      column_id:work?String(pick(raw,'gradeColumnId','gradableItemId','itemSourceId')||''):'',
       handler:type,url:work?(iid||explicit?launch(origin,cid,iid,type,explicit):origin+'/webapps/bb-mygrades-BBLEARN/myGrades?course_id='+encodeURIComponent(cid)):safeURL(explicit,origin),
       status:/submitted|completed|graded/i.test(String(raw.status||''))?'submitted':'todo',description:textHTML(raw.description||raw.body),description_html:rawHTML(raw.description||raw.body),attachments:contentResources(raw,origin)};
   });}
@@ -119,10 +131,25 @@ globalThis.WBCore = (()=>{
     const folder=!!raw.hasChildren||/folder|lesson/.test(type),work=isWork(explicit,type);
     const ext=(String(h.file?.fileName||h.fileName||raw.fileName||name).match(/\.([a-z0-9]{1,8})$/i)||[])[1]||'';
     let url=launch(origin,cid,iid,type,explicit),kind=work?'assignment':folder?'folder':/x-bb-file/.test(type)||h.fileName||raw.fileName?'file':'link';
+    // The Classic course page uses these view-only launchers. Require the
+    // corresponding handler metadata and an exact wrapper for this item.
+    // Preserve direct attempts, external tools, groups and custom parameters.
+    const page=type==='resource/x-bb-forumlink'&&h.discussionId?'launchLink':
+      (type==='resource/x-bb-asmt-test-link'&&h.assessmentId||
+       type==='resource/x-bb-asmt-survey-link'&&h.gradeColumnId)?'launchAssessment':'';
+    if(page){
+      const wrapper=new URL(url),params=wrapper.searchParams;
+      if(wrapper.origin===origin&&wrapper.pathname==='/webapps/blackboard/execute/displayIndividualContent'&&
+          !wrapper.hash&&params.get('course_id')===cid&&params.get('content_id')===iid&&
+          [...params].length===2){
+        url=origin+'/webapps/blackboard/content/'+page+'.jsp?'+new URLSearchParams({course_id:cid,content_id:iid,mode:'view'});
+      }
+    }
     if(kind==='file'&&!safeURL(explicit,origin))url=origin+'/webapps/blackboard/execute/content/file?'+new URLSearchParams({cmd:'view',course_id:cid,content_id:iid});
     const body=rawHTML(raw.body)||rawHTML(raw.description);
     const size=Number(pick(raw,'size','sizeBytes','fileSize')??pick(h,'size','sizeBytes','fileSize'));
     return {id:cid+':'+iid,source_id:iid,course_id:cid,parent_id:raw.parentId?cid+':'+raw.parentId:'',name,kind,handler:type,extension:ext.toLowerCase(),url,
+      column_id:work?String(h.gradeColumnId||''):'',
       size:Number.isFinite(size)&&size>=0?size:null,date_ts:stamp(raw.created||raw.modified),description:textHTML(body),description_html:rawHTML(body),attachments:contentResources(raw,origin,folder),due:stamp(raw.dueDate||raw.availability?.adaptiveRelease?.endDate)};
   }
   // Classic Learn lists attachments separately from rich text. Parse a
@@ -241,16 +268,32 @@ globalThis.WBCore = (()=>{
   }
   function classify(deadlines,nodes,cache={}){
     if(!deadlines.length)return [];
-    const byId=new Map(),byTitle=new Map();
+    const byId=new Map(),byColumn=new Map(),byTitle=new Map();
     const add=(map,key,node)=>{
       if(!map.has(key)||node.kind==='assignment'&&map.get(key).kind!=='assignment')map.set(key,node);
     };
     for(const node of nodes){
       add(byId,node.course_id+':'+node.source_id,node);
+      if(node.kind==='assignment'&&node.column_id){
+        const column=node.course_id+':'+node.column_id;
+        // Multiple visible copies can point at one grade column.
+        byColumn.set(column,byColumn.has(column)?null:node);
+      }
       add(byTitle,node.course_id+':'+node.name.toLowerCase(),node);
     }
     return deadlines.map(raw=>{
-      const work=raw.content_id?byId.get(raw.course_id+':'+raw.content_id):byTitle.get(raw.course_id+':'+raw.title.toLowerCase());
+      // A due date's itemSourceId identifies its grade column. Prefer an
+      // exact, course-scoped ID over text when teachers reuse assignment names.
+      let work;
+      if(raw.content_id)work=byId.get(raw.course_id+':'+raw.content_id);
+      else{
+        const column=raw.column_id&&raw.course_id+':'+raw.column_id;
+        if(column&&byColumn.has(column))work=byColumn.get(column);
+        else{
+          const title=byTitle.get(raw.course_id+':'+raw.title.toLowerCase());
+          if(!column||!title?.column_id||title.column_id===raw.column_id)work=title;
+        }
+      }
       if(work?.kind==='assignment'){
         const links=new Map([...(raw.attachments||[]),...(work.attachments||[])].map(a=>[a.url,a]));
         return {...raw,kind:'assignment',classification_pending:false,content_id:work.source_id,handler:work.handler,url:work.url,

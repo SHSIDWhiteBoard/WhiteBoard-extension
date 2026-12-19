@@ -797,18 +797,20 @@ globalThis.WBCrawler = class {
   }
   bulkDetails(course,changed,inv,full){
     const groups=new Map(),reads=new Map();
-    if(full||!inv.sources)return reads;
+    if(!inv.sources)return reads;
     for(const row of changed){
       const path=inv.sources.get(String(row.id));
       if(!path?.startsWith('/learn/api/public/v1/'))continue;
       // A single native listing supplies the description and file reference
       // for many public rows. Avoid that request for isolated edits.
-      if(!row.contentHandler?.file?.fileName&&row.title&&(row.body!=null||row.description!=null))continue;
+      if(WBCore.handler(row)&&(full||(!row.contentHandler?.file?.fileName&&row.title&&
+        (row.body!=null||row.description!=null))))continue;
       if(!groups.has(path))groups.set(path,[]);
       groups.get(path).push(row);
     }
     for(const [path,items] of groups){
-      if(items.length<2)continue;
+      if(items.length<2&&!items.some(row=>!WBCore.handler(row)&&(row.hasGradebookColumns||
+        this.model.cache[course.id]?.records?.[row.id]?.nodes?.[0]?.kind==='assignment')))continue;
       const url=new URL(path.replace('/api/public/v1/','/api/v1/'),this.origin);
       url.searchParams.set('includeInActivityTracking','false');
       const read=this.listing(url.pathname+url.search,null,'bulk').then(result=>{
