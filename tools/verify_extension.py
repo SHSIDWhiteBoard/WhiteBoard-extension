@@ -156,6 +156,10 @@ def main():
                 ctx.add_cookies([{'name':'session','value':'fixture','domain':'school.example','path':'/','httpOnly':True,'secure':True}])
                 return ctx
             ctx=context();page=ctx.pages[0];page.on('pageerror',lambda e:errors.append(str(e)))
+            page.goto(ORIGIN+'/webapps/login/',wait_until='domcontentloaded')
+            assert page.locator('#native-submit').is_visible()
+            assert not page.locator('#whiteboard-extension-root').count()
+            assert not any(path.startswith('/learn/api/') for path,_,_ in calls)
             page.goto(ORIGIN+'/webapps/portal/execute/tabs/tabAction',wait_until='domcontentloaded')
             dashboard=page.locator('#whiteboard-extension-root iframe')
             dashboard.wait_for(state='attached',timeout=45000)
@@ -176,7 +180,7 @@ def main():
                     page.wait_for_timeout(100)
                 raise AssertionError(frame().evaluate('({loading,jobError,state})'))
             finished()
-            frame().wait_for_function("performance.getEntriesByName('whiteboard-checked').length===1")
+            frame().wait_for_function("() => performance.getEntriesByName('whiteboard-checked').length===1")
             assert frame().evaluate("""() => ['dashboard','files','assignments','checked'].every(name =>
                 performance.getEntriesByName('whiteboard-'+name).length === 1)""")
             assert frame().evaluate("""async () => {

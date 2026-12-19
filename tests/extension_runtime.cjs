@@ -34,6 +34,20 @@ async function main() {
     await assert.rejects(worker.dispatch({type:'ui',path:'/api/state',body:{}},sender));
   await assert.rejects(worker.dispatch({type:'ui',path:'/api/arbitrary',body:{}},ui));
   await assert.rejects(worker.dispatch({type:'load',user:'victim'},ui));
+  const login={...school,url:origin+'/webapps/login/'};
+  await assert.rejects(worker.dispatch({type:'prepare'},ui));
+  await assert.rejects(worker.dispatch({type:'prepare'},school));
+  let openedStores=0;
+  worker.indexedDB={open(){
+    const request={result:{}};
+    queueMicrotask(()=>++openedStores===1?request.onerror():request.onsuccess());
+    return request;
+  }};
+  await assert.rejects(worker.dispatch({type:'prepare'},login),/storage/);
+  assert.equal(await worker.dispatch({type:'prepare'},login),true);
+  await worker.dispatch({type:'prepare'},login);
+  assert.equal(openedStores,2,'An empty local store can be opened and reused without an account read');
+  vm.runInContext('dbPromise=null',worker);
   await assert.rejects(worker.dispatch({type:'save',user:'a',value:{user:'b',origin}},school));
   for(const url of ['javascript:alert(1)','file:///secret','https://user:password@school.example','https://school.example/\nsecret'])
     await assert.rejects(worker.dispatch({type:'open',url},school));

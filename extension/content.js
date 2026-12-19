@@ -133,5 +133,8 @@
     if(!supported()){engine?.cancel();restore();}else if(!shown)start().catch(()=>{});
   },1000);
   window.addEventListener('pagehide',()=>engine?.cancel());
+  // Wake the extension while the user signs in normally. No form access,
+  // account lookup, or network requests are needed on the login page.
+  if(/^\/webapps\/login\/?$/.test(location.pathname))remote({type:'prepare'}).catch(()=>{});
   start().catch(()=>{});
 })();

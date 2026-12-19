@@ -12,7 +12,11 @@ function database() {
     const request = indexedDB.open('whiteboard',1);
     request.onupgradeneeded = () => request.result.createObjectStore('accounts');
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(Error('Could not open extension storage.'));
+    request.onerror = () => {
+      // A failed warm-up must not prevent the signed-in page from retrying.
+      dbPromise = null;
+      reject(Error('Could not open extension storage.'));
+    };
   });
 }
 async function record(action, key, value) {
@@ -74,6 +78,11 @@ async function dispatch(message,sender) {
     return chrome.tabs.sendMessage(sender.tab.id, {type:'action',path:message.path,body:message.body}, {frameId:0});
   }
   if (!school(sender)) throw Error('This action requires the school page.');
+  if (message.type === 'prepare' && /^\/webapps\/login\/?$/.test(new URL(sender.url).pathname)) {
+    // Only open the local store. Choosing a record requires a verified user.
+    await database();
+    return true;
+  }
   if (message.type === 'dashboard') {await chrome.tabs.create({url:ORIGIN+'/webapps/portal/execute/tabs/tabAction?tab_tab_group_id=_1_1'});return {ok:true};}
   if (message.type === 'load' || message.type === 'prune') return serialize(async()=>{
     const key=keyFor(message.user),saved=await record('get',key);
