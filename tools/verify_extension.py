@@ -50,6 +50,7 @@ def main():
             <a href="#top">Top</a><a href="javascript:alert(1)">Invalid</a>"""
         calls=[];errors=[]
         held_identity=[]
+        held_attachments=[]
         state['hold_first_identity']=True
         def fixture(route):
             request=route.request;url=urlsplit(request.url);query=parse_qs(url.query);path=url.path
@@ -100,6 +101,13 @@ def main():
                     <a href="https://unrelated.example/private">Untrusted destination</a></li></ul></div></li>
                     </ul><script>window.fakeFolderExecuted=true</script>""")
                 return
+            elif state.get('click_probe') and path.endswith('/_10_1/contents/_a_1/attachments'):
+                held_attachments.append(route)
+                return
+            elif state.get('click_probe') and path.endswith('/_10_1/contents/_a_1'):
+                data={'id':'_a_1','courseId':'_10_1','title':'Essay','modified':'2026-12-01T00:00:00Z',
+                      'body':'<p>Selected instructions</p><a href="/clicked.pdf">Selected file</a>',
+                      'description':'<a href="/extra-clicked.pdf">Secondary file</a>'}
             elif path.endswith('/attachments'):
                 if state.get('folder_errors') and '/_p_1/' in path:status=403;data={}
                 elif '/_n_1/' in path:data={'results':[{'id':'_text_1','fileName':'Example.txt'}]}
@@ -116,6 +124,7 @@ def main():
                     values=[{'id':'_f_1','title':'Exercises','modified':'2026-12-01T00:00:00Z','hasChildren':True,'contentHandler':{'id':'resource/x-bb-folder'}},
                             {'id':'_a_1','title':'Essay','modified':'2026-12-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-assignment'},'url':ORIGIN+'/webapps/blackboard/execute/displayIndividualContent?course_id='+path.split('/courses/')[1].split('/')[0]+'&content_id=_a_1','body':{'rawText':description_html}}]
                     if '/_10_1/' in path:values[0]['body']={'rawText':folder_html}
+                    if state.get('click_probe') and '/_10_1/' in path:values[1]['body']=''
                     if not state['missing']:values.append({'id':'_p_1','parentId':'_f_1','title':state['name'],'modified':state['revision'],'created':'2026-11-01T00:00:00Z','contentHandler':{'id':'resource/x-bb-file'}})
                     if state.get('new_content'):
                         values.append({'id':'_n_1','title':'New reading','modified':'2026-12-04T00:00:00Z' if state.get('edit') else '2026-12-03T00:00:00Z',
@@ -766,9 +775,32 @@ def main():
             state['user']='user-b'
             result=frame().evaluate("api('/api/session')")
             assert result['auth_required']
-            page.reload();ui.locator('#shell').wait_for();finished()
+            state['click_probe']=True
+            calls.clear()
+            page.reload();ui.locator('#shell').wait_for()
             assert frame().evaluate('state.user_name')=='Test Student'
             print('Service-worker restart and account-change detection passed.',flush=True)
+            # Keep the attachment reply pending through a real click. The
+            # instructions and both inline links must arrive independently.
+            frame().wait_for_function("""()=>state.content_nodes.some(n=>n.id==='_10_1:_a_1')
+                && state.assignments.some(a=>a.id==='deadline' && !a.details_available)""")
+            assert held_attachments
+            ui.locator('nav [data-go="/assignments"]').click()
+            if not ui.get_by_role('table',name='Completed',exact=True).is_visible():ui.locator('[data-folder="submitted"]').click()
+            ui.locator('.assignment-name').filter(has_text='Essay').first.click()
+            ui.locator('.assignment-description').filter(has_text='Selected instructions').wait_for()
+            assert frame().evaluate("""()=>!state.job.links_checked && ['/clicked.pdf','/extra-clicked.pdf'].every(path=>
+                state.content_nodes.some(n=>n.url.endsWith(path)))""")
+            assert len(held_attachments)==1
+            held_attachments.pop().fulfill(content_type='application/json',body=json.dumps({
+                'results':[{'id':'_handout_1','fileName':'Handout.pdf'}]}))
+            finished()
+            assert frame().evaluate("""()=>state.assignments.some(a=>a.id==='deadline' &&
+                a.description.includes('Selected instructions') && ['/clicked.pdf','/extra-clicked.pdf','/_handout_1/download']
+                .every(path=>a.attachments.some(file=>file.url.endsWith(path))))""")
+            assert sum(path.endswith('/_10_1/contents/_a_1') for path,_,_ in calls)==1
+            state['click_probe']=False
+            print('Selecting an assignment loads instructions and embedded links before the attachment list returns.',flush=True)
             ctx.close();state['user']='user-a';calls.clear();ctx=context();page=ctx.pages[0];page.goto(ORIGIN+'/webapps/portal/execute/tabs/tabAction')
             ui=page.frame_locator('#whiteboard-extension-root iframe');ui.locator('#shell').wait_for();finished()
             assert not any(path.endswith('/attachments') for path,_,_ in calls),calls
