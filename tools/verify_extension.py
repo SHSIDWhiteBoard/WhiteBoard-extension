@@ -49,6 +49,8 @@ def main():
             <a href="https://library.example/reference">Reference website</a>
             <a href="#top">Top</a><a href="javascript:alert(1)">Invalid</a>"""
         calls=[];errors=[]
+        held_identity=[]
+        state['hold_first_identity']=True
         def fixture(route):
             request=route.request;url=urlsplit(request.url);query=parse_qs(url.query);path=url.path
             calls.append((path,query,request.method))
@@ -58,6 +60,9 @@ def main():
             if path.endswith('/contents') and state.pop('throttle',False):
                 route.fulfill(status=429,headers={'Retry-After':'3'},content_type='application/json',body='{}');return
             if path.endswith('/users/me'):
+                if state.pop('hold_first_identity',False):
+                    held_identity.append(route)
+                    return
                 if state['user'] is None:status=401;data={}
                 else:data={'id':state['user'],'userName':'demo','name':{'given':'Test','family':'Student'}}
             elif 'memberships' in path or path.endswith('/courses'):
@@ -151,7 +156,16 @@ def main():
                 ctx.add_cookies([{'name':'session','value':'fixture','domain':'school.example','path':'/','httpOnly':True,'secure':True}])
                 return ctx
             ctx=context();page=ctx.pages[0];page.on('pageerror',lambda e:errors.append(str(e)))
-            page.goto(ORIGIN+'/webapps/portal/execute/tabs/tabAction')
+            page.goto(ORIGIN+'/webapps/portal/execute/tabs/tabAction',wait_until='domcontentloaded')
+            dashboard=page.locator('#whiteboard-extension-root iframe')
+            dashboard.wait_for(state='attached',timeout=45000)
+            deadline=time.monotonic()+30
+            while not held_identity and time.monotonic()<deadline:page.wait_for_timeout(50)
+            assert held_identity and not dashboard.is_visible()
+            assert not page.locator('#native-submit').evaluate('(e)=>e.inert || !!e.closest("[inert]")')
+            assert not any('memberships' in path or 'calendars' in path for path,_,_ in calls)
+            held_identity.pop().fulfill(status=200,content_type='application/json',body=json.dumps({
+                'id':state['user'],'userName':'demo','name':{'given':'Test','family':'Student'}}))
             ui=page.frame_locator('#whiteboard-extension-root iframe')
             ui.locator('#shell').wait_for(timeout=45000)
             def frame():return next(f for f in page.frames if f.url.startswith('chrome-extension://'))
@@ -162,6 +176,14 @@ def main():
                     page.wait_for_timeout(100)
                 raise AssertionError(frame().evaluate('({loading,jobError,state})'))
             finished()
+            frame().wait_for_function("performance.getEntriesByName('whiteboard-checked').length===1")
+            assert frame().evaluate("""() => ['dashboard','files','assignments','checked'].every(name =>
+                performance.getEntriesByName('whiteboard-'+name).length === 1)""")
+            assert frame().evaluate("""async () => {
+                const t=(await api('/api/progress')).timings;
+                return t.links_displayed>=t.file_links;
+            }""")
+            print('Hidden dashboard startup waits for identity and records link display separately from size checks.',flush=True)
             assert frame().evaluate('state.content_notifications.length')==0
             assert ui.locator('#home-notifications').inner_text().strip()=='Notifications'
             assert not ui.locator('nav [data-go="/home"] .notification-dot').is_visible()

@@ -44,6 +44,43 @@ async function until(test,label){
   assert.fail(label);
 }
 
+async function displayPriority(){
+  const {e}=fixture(),saved=globalThis.document;
+  globalThis.document={hidden:false};
+  try{
+    const file={course_id:'math',kind:'file',url:origin+'/reading.pdf',size:null};
+    e.model.nodes=[file];
+    e.dashboardAttached=true;
+    e.job={id:'current',links_checked:true,timings:{}};
+    let reads=0;
+    e.request=async()=>{reads++;return {status:200,headers:{'content-length':'42','content-type':'application/pdf'}};};
+    const pending=e.checkSizes();
+    await e.action('/api/links-displayed',{id:'earlier'});
+    assert(!reads&&e.resumeSizes,'Ignore a stale frame from an earlier job');
+    await e.action('/api/links-displayed',{id:'current'});
+    await pending;
+    assert.equal(file.size,42);
+    assert.equal(reads,1);
+    assert.equal(e.resumeSizes,null);
+    assert(Number.isFinite(e.job.timings.links_displayed));
+
+    e.job.timings={};
+    globalThis.document.hidden=true;
+    await e.waitForLinkDisplay();
+    assert.equal(e.resumeSizes,null,'A hidden tab should not wait for animation frames');
+    globalThis.document.hidden=false;
+    e.running=Promise.resolve();
+    const cancelled=e.waitForLinkDisplay();
+    e.cancel();
+    await assert.rejects(cancelled,/cancelled/);
+    assert.equal(e.resumeSizes,null);
+  }finally{
+    if(saved)globalThis.document=saved;
+    else delete globalThis.document;
+  }
+  console.log('Size probes yield to the first updated frame, ignore stale signals and release on cancel or in hidden tabs.');
+}
+
 async function progressive(){
   const {e,writes,log}=fixture();
   const enrollment=gate(),slowCourse=gate(),slowCalendar=gate(),grades=gate(),sizes=gate(),requests=[];
@@ -672,6 +709,7 @@ async function upgrade(){
   await checkpoints();
   await textCheckpoint();
   await cancelledText();
+  await displayPriority();
   await progressive();
   await publicCalendar();
   await pendingReads();

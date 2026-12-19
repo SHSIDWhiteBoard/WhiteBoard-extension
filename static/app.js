@@ -3006,11 +3006,11 @@ function refreshMetricsView() {
   if (!Object.keys(times).length) return '';
   return `<details id="refresh-measurements" data-keep-open class="card"><summary>Last refresh measurements</summary>
     ${state.extension ? `<p>First assignment ${times.first_assignment != null ? times.first_assignment + ' s' : '—'} · First file link ${fileTime}</p>` : ''}
-    <p>Deadlines checked ${times.deadlines ?? '—'} s · Links checked ${times.file_links ?? '—'} s · Total ${times.complete ?? times.elapsed ?? '—'} s</p>
-    ${state.extension ? `<p>${job.writes || 0} local saves · Up to ${metrics.peak || 0} simultaneous requests · ${metrics.bulk_files || 0} files resolved in batches · ${metrics.folder_items || 0} items checked through folder listings</p>
+    <p>Deadlines checked ${times.deadlines ?? '—'} s · Links checked ${times.file_links ?? '—'} s${times.links_displayed != null ? ` · Links displayed ${times.links_displayed} s` : ''} · Total ${times.complete ?? times.elapsed ?? '—'} s</p>
+    ${state.extension ? `<p>${job.writes || 0} local saves · Up to ${metrics.peak || 0} simultaneous requests · ${metrics.bulk_files || 0} file IDs verified from native metadata · ${metrics.folder_items || 0} items checked through folder listings</p>
       ${fallbackCount ? `<p>${fallbackCount} calendar entries open course grades because no matching activity link was available.</p>` : ''}
       ${state.content_health?.courses?.length || state.errors?.calendar ? '<p>Some links could not be verified. See refresh coverage in Contents.</p>' : ''}` : ''}
-    <p>${metrics.requests || 0} requests · ${metrics.cache_hits || 0} reused responses within this refresh. Request time below is cumulative across parallel requests, not wall-clock loading time.</p>
+    <p>${metrics.requests || 0} requests · ${metrics.cache_hits || 0} reused responses within this refresh. Each category sums the time spent on requests that can run in parallel.</p>
     ${Object.entries(metrics.classes || {}).map(([name,row]) => `<p>${escapeHtml(name.replaceAll('_',' '))}: ${row.requests} requests, ${row.retries} retries, ${row.failures} failed, ${row.repeated_urls} repeated, ${(row.elapsed_ms/1000).toFixed(2)} s</p>`).join('')}
   </details>`;
 }

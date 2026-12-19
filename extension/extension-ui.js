@@ -46,11 +46,38 @@ document.addEventListener('click',event=>{
 },true);
 const desktopPaintChrome=paintChrome;
 paintChrome=function(){desktopPaintChrome();const logout=document.getElementById('logout');if(logout)logout.textContent='Original Blackboard / sign out';};
+// Browser performance marks stay inside this dashboard. They distinguish
+// the first frame with links from crawler completion and test polling delays.
+let dashboardReady=false,framePending=false,displayedJob='';
+const firstFrames=new Set();
+function trackDisplay(){
+  if(!dashboardReady||framePending||document.hidden)return;
+  framePending=true;
+  requestAnimationFrame(()=>{
+    framePending=false;
+    if(document.hidden||!document.getElementById('shell')||!state?.extension||state.auth_required)return;
+    const first=name=>{
+      if(firstFrames.has(name))return;
+      firstFrames.add(name);
+      performance.mark('whiteboard-'+name);
+    };
+    first('dashboard');
+    if(state.assignments.length)first('assignments');
+    if(!firstFrames.has('files')&&state.content_nodes.some(n=>n.kind==='file'&&n.url))first('files');
+    if(state.job?.links_checked&&displayedJob!==state.job.id){
+      first('checked');
+      displayedJob=state.job.id;
+      api('/api/links-displayed',{id:displayedJob}).catch(()=>{displayedJob='';});
+    }
+  });
+}
+document.addEventListener('visibilitychange',trackDisplay);
 // Send identifiers only. Navigation never supplies a request URL to the crawler.
 let lastPriority='';
 const dashboardPaintPage=paintPage;
 paintPage=function(){
   dashboardPaintPage();
+  trackDisplay();
   const focus={};
   if(route.startsWith('/assignments/')){
     focus.assignment=decodeURIComponent(route.slice('/assignments/'.length));
@@ -75,6 +102,8 @@ paintPage=function(){
 async function extensionStart(){
   await boot();
   await api('/api/ready',{});
+  dashboardReady=true;
+  trackDisplay();
   const job=await api('/api/progress');
   if(job.busy){beginLoading('refresh',job.message);pollJob();}
   else if(!state.auth_required&&(state.job?.revision!==job.revision||state.job?.busy)){

@@ -1,7 +1,8 @@
 /* Account-bound, read-only crawler in the school's isolated content-script world.
    Jobs survive navigation through per-course checkpoints, not persistent threads. */
 globalThis.WBCrawler = class {
-  constructor(origin,remote){
+  constructor(origin,remote,{dashboard=false}={}){
+    this.dashboardAttached=dashboard;
     this.origin=origin;this.remote=remote;this.model={courses:[],deadlines:[],grades:[],nodes:[],cache:{}};this.settings={};
     this.user='';this.controllers=new Set();this.cancelled=false;this.running=null;this.external=false;this.cache=new Map();
     this.queue=new WBRequestQueue(info=>this.requestPriority(info));
@@ -22,6 +23,7 @@ globalThis.WBCrawler = class {
   cancel(){
     if(this.running||this.starting)this.cancelled=true;
     this.queue.cancel();
+    this.resumeSizes?.();
     for(const controller of this.controllers)controller.abort();
   }
   updateRanks(courses=this.model.courses){
@@ -117,7 +119,7 @@ globalThis.WBCrawler = class {
         this.check();
         const h={Accept:json?'application/json':'text/html,application/xhtml+xml','X-Requested-With':'XMLHttpRequest',...headers};
         for(const part of document.cookie.split(';')){const [name,...value]=part.trim().split('=');if(/xsrf/i.test(name))h['X-Blackboard-XSRF']=value.join('=');}
-        const res=await fetch(url,{method,headers:h,credentials:'same-origin',mode:'same-origin',signal:controller.signal});
+        const res=await fetch(url,{method,headers:h,priority:metadata||textFile?'low':'auto',credentials:'same-origin',mode:'same-origin',signal:controller.signal});
         status=res.status;
         if(new URL(res.url||url).origin!==this.origin||/\/webapps\/login|\/auth-provider/.test(new URL(res.url||url).pathname)){
           await res.body?.cancel();const error=Error('Your Blackboard session expired. Sign in on Original Blackboard.');error.auth=true;throw error;
@@ -544,8 +546,24 @@ globalThis.WBCrawler = class {
       try{await this.save();}finally{this.cancelled=true;}
     }
   }
+  async waitForLinkDisplay(){
+    // Give the dashboard its first frame with the checked URLs before
+    // competing for bandwidth with potentially thousands of size probes.
+    // A hidden, missing or suspended frame must not stall the refresh.
+    if(!this.dashboardAttached||document.hidden||this.job.timings.links_displayed!=null)return;
+    await new Promise(resolve=>{
+      const timer=setTimeout(()=>this.resumeSizes?.(),3000);
+      this.resumeSizes=()=>{
+        clearTimeout(timer);
+        this.resumeSizes=null;
+        resolve();
+      };
+    });
+    this.check();
+  }
   async checkSizes(){
     const pending=this.visibleModel().nodes.filter(n=>n.kind==='file'&&n.size==null&&new URL(n.url).origin===this.origin&&(!n.size_checked||Date.now()-n.size_checked>86400000));
+    if(pending.length)await this.waitForLinkDisplay();
     // Probe a shared link once even when it occurs in several courses.
     const byURL=new Map();
     for(const node of pending){
@@ -1159,6 +1177,13 @@ globalThis.WBCrawler = class {
     return result;
   }
   async action(path,body){
+    if(path==='/api/links-displayed'){
+      if(body.id===this.job.id&&this.job.links_checked&&!this.cancelled&&!this.job.auth_required){
+        this.markTime('links_displayed');
+        this.resumeSizes?.();
+      }
+      return {ok:true};
+    }
     if(path==='/api/priority'){
       this.setFocus(body);
       if(this.external)await this.remote({type:'peer-priority',user:this.user,focus:this.focus});

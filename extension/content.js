@@ -22,6 +22,14 @@
     originalOverflow??=document.documentElement.style.overflow;document.documentElement.style.overflow='hidden';
     root.style.height='100vh';frame.hidden=false;frame.style.display='block';root.querySelector('button').textContent='Original Blackboard';shown=true;
   }
+  function prepareFrame(){
+    if(frame||!root||!supported())return;
+    frame=document.createElement('iframe');
+    frame.src=chrome.runtime.getURL('ui/index.html');
+    frame.title='WhiteBoard dashboard';frame.hidden=true;
+    frame.style.cssText='width:100%;height:calc(100% - 38px);border:0;background:white;display:none;';
+    root.append(frame);
+  }
   async function show(automatic=false){
     if(!supported()){await remote({type:'dashboard'});return;}
     if(!engine){await start(true);return;}
@@ -32,7 +40,9 @@
       delayed=false;frame.remove();frame=null;
       root.querySelector('span').textContent='WhiteBoard · browser preview';
     }
-    if(!frame){frame=document.createElement('iframe');frame.src=chrome.runtime.getURL('ui/index.html');frame.title='WhiteBoard dashboard';frame.hidden=true;frame.style.cssText='width:100%;height:calc(100% - 38px);border:0;background:white;display:none;';root.append(frame);
+    prepareFrame();
+    if(!ready){
+      clearTimeout(timeout);
       timeout=setTimeout(()=>{
         if(ready||!wanted)return;
         // The original page is still usable. Keep a late frame and the
@@ -56,15 +66,23 @@
     if(starting)return starting;
     starting=(async()=>{
       if(!supported()&&!force)return;
-      // Start on document_start, but wait for the host's body before mounting.
+      // Build the hidden interface in parallel with the account check.
+      // Its first state request waits for verified data. Native-only tabs
+      // and unsupported routes never create the dashboard.
+      let preload=false;
       const mounted=(document.body?Promise.resolve():new Promise(done=>
         document.addEventListener('DOMContentLoaded',done,{once:true}))).then(()=>{
-          if(supported())toolbar();
+          if(supported()){
+            toolbar();
+            if(preload)prepareFrame();
+          }
         });
       try{
         const nativeOnly=await remote({type:'mode'});
         if(nativeOnly&&!force){await mounted;return;}
-        const candidate=new WBCrawler(WB_CONFIG.origin,remote);
+        preload=!nativeOnly;
+        if(preload)prepareFrame();
+        const candidate=new WBCrawler(WB_CONFIG.origin,remote,{dashboard:true});
         await candidate.initialize();
         if(!supported())return;
         engine=candidate;
@@ -79,7 +97,9 @@
         if(supported()&&!candidate.job.auth_required)await show(!nativeOnly);
       }
       catch(error){
+        preload=false;
         await mounted;restore();
+        if(!engine&&frame){frame.remove();frame=null;ready=false;}
         if(root)root.querySelector('span').textContent=error.message;
       }
     })().finally(()=>starting=null);return starting;
@@ -101,6 +121,7 @@
         cover();return {ok:true};
       }
       if(message.path==='/api/native'){await native();return {ok:true};}
+      if(!engine&&starting&&message.path==='/api/state')await starting;
       if(!engine)throw Error('Sign in on Blackboard first.');
       try{return await engine.action(message.path,message.body||{});}
       catch(error){if(error.auth){wanted=false;engine.expire();restore();if(root)root.querySelector('span').textContent=error.message;if(message.path==='/api/session')return {auth_required:true,message:error.message};}throw error;}
