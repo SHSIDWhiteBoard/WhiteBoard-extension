@@ -1104,10 +1104,15 @@ globalThis.WBCrawler = class {
     // Publish direct links first. Only the verified cache participates in
     // notifications, so delayed text cannot turn one edit into two changes.
     if(!texts.length){commit();return;}
-    // Replace the whole course in the dashboard, including confirmed
-    // removals and access warnings. Leave the saved comparison untouched
-    // until all text is ready, or discard this view if the user cancels.
-    if(this.readyCourses){
+    // On a first index there is no comparison to preserve. Checkpoint
+    // complete new courses now. Missing textFiles tells the next visit
+    // to resume just those reads if the tab closes before they finish.
+    const initial=this.readyCourses&&complete&&!retry&&!this.model.cache[cid]&&
+      !this.notificationBaseline&&this.model.baseline_ready===false;
+    if(initial)commit();
+    // On subsequent visits leave the saved comparison untouched until
+    // all text is ready, or discard this view if the user cancels.
+    else if(this.readyCourses){
       this.readyCourses.set(cid,result);
       this.previews.delete(cid);
       this.pendingCourses.delete(cid);
@@ -1117,7 +1122,16 @@ globalThis.WBCrawler = class {
     let remaining=texts.length;
     const tasks=texts.map(record=>async()=>{
       record.textFiles=await this.captureTextFiles(record.nodes);
-      if(--remaining===0)commit();
+      if(--remaining===0){
+        if(!initial)commit();
+        else{
+          // Count the completed text so an in-flight link save cannot
+          // suppress the checkpoint for the notification baseline.
+          this.check();
+          this.commits++;
+          this.job.revision++;
+        }
+      }
     });
     if(this.textTasks)this.textTasks.push(...tasks);
     else await this.parallel(tasks,task=>task());

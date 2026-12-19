@@ -670,6 +670,56 @@ async function checkpoints(){
   console.log('Compact snapshots, versioned updates, peer polling, cancellation and restart passed.');
 }
 
+async function firstIndexInterrupted(){
+  const {e,writes}=fixture(),hold=gate();
+  const raw={...content('notes','document'),body:'Instructions'};
+  const prepare=engine=>{
+    engine.firstList=async()=>({complete:true,items:[{id:'art',name:'Art'}]});
+    engine.courseGrades=async()=>[];
+    engine.checkSizes=async()=>{};
+    engine.request=async path=>{
+      const u=new URL(path,origin);
+      if(u.pathname.includes('/calendars/')||u.searchParams.has('modified'))return json([]);
+      if(u.pathname.endsWith('/contents'))return json([raw]);
+      if(u.pathname.endsWith('/attachments'))return json([{id:'plain',fileName:'reading.txt'}]);
+      assert.fail('Unexpected request');
+    };
+  };
+  prepare(e);
+  e.captureTextFiles=async()=>{await hold.wait;e.check();return [];};
+  await e.refresh();
+  await until(()=>e.job.links_checked&&writes.length,'A pending text read blocked the first link checkpoint');
+  const saved=writes.at(-1).value;
+  assert.equal(saved.model.baseline_ready,false);
+  assert(!saved.model.cache.art.records.notes.textFiles);
+  assert(saved.model.cache.art.records.notes.nodes.some(n=>n.url.endsWith('/plain/download')));
+  await e.action('/api/cancel',{});
+  hold.resolve();
+  await e.running;
+  assert.match(e.job.error,/cancelled/);
+  assert(e.state().content_nodes.some(n=>n.url.endsWith('/plain/download')));
+
+  const {e:next,writes:later}=fixture();
+  const remote=next.remote;
+  next.remote=async message=>message.type==='load'?structuredClone(saved):remote(message);
+  await next.initialize();
+  assert.equal(next.notificationBaseline,null);
+  assert(next.state().content_nodes.some(n=>n.url.endsWith('/plain/download')));
+  prepare(next);
+  let text=0;
+  next.captureTextFiles=async()=>{text++;return [{key:'attachment:plain',text:'Saved'}];};
+  await next.refresh();
+  await next.running;
+  assert.equal(next.job.error,'');
+  assert.equal(next.model.stats.reused,1);
+  assert.equal(text,1);
+  assert.equal(next.state().content_notifications.length,0);
+  const result=later.at(-1).value;
+  assert(result.model.baseline_ready);
+  assert.equal(result.model.cache.art.records.notes.textFiles[0].text,'Saved');
+  console.log('First-visit links survive interruption and resume just the unfinished text reads.');
+}
+
 async function textCheckpoint(){
   const {e,writes}=fixture(),text=gate(),sizes=gate();
   const removed=WBCore.node(content('removed','document'),'math',origin);
@@ -776,6 +826,7 @@ async function upgrade(){
 (async()=>{
   await upgrade();
   await checkpoints();
+  await firstIndexInterrupted();
   await textCheckpoint();
   await cancelledText();
   await displayPriority();
