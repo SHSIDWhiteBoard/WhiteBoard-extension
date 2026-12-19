@@ -1104,10 +1104,11 @@ globalThis.WBCrawler = class {
     // Publish direct links first. Only the verified cache participates in
     // notifications, so delayed text cannot turn one edit into two changes.
     if(!texts.length){commit();return;}
-    // On a first index there is no comparison to preserve. Checkpoint
-    // complete new courses now. Missing textFiles tells the next visit
-    // to resume just those reads if the tab closes before they finish.
-    const initial=this.readyCourses&&complete&&!retry&&!this.model.cache[cid]&&
+    // On a first index there is no comparison to preserve. A denied
+    // folder does not invalidate links verified elsewhere in the course.
+    // Keep its warning and retry it, along with any missing textFiles.
+    const linksVerified=complete||failures.length>0&&failures.every(f=>f.scope==='folder'&&f.status===403);
+    const initial=this.readyCourses&&linksVerified&&!retry&&!this.model.cache[cid]&&
       !this.notificationBaseline&&this.model.baseline_ready===false;
     if(initial)commit();
     // On subsequent visits leave the saved comparison untouched until

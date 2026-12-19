@@ -670,9 +670,10 @@ async function checkpoints(){
   console.log('Compact snapshots, versioned updates, peer polling, cancellation and restart passed.');
 }
 
-async function firstIndexInterrupted(){
+async function firstIndexInterrupted(denied){
   const {e,writes}=fixture(),hold=gate();
   const raw={...content('notes','document'),body:'Instructions'};
+  const folder={...content('private','folder'),hasChildren:true,body:''};
   const prepare=engine=>{
     engine.firstList=async()=>({complete:true,items:[{id:'art',name:'Art'}]});
     engine.courseGrades=async()=>[];
@@ -680,7 +681,8 @@ async function firstIndexInterrupted(){
     engine.request=async path=>{
       const u=new URL(path,origin);
       if(u.pathname.includes('/calendars/')||u.searchParams.has('modified'))return json([]);
-      if(u.pathname.endsWith('/contents'))return json([raw]);
+      if(u.pathname.endsWith('/contents'))return json(denied?[raw,folder]:[raw]);
+      if(u.pathname.endsWith('/children'))return {status:403};
       if(u.pathname.endsWith('/attachments'))return json([{id:'plain',fileName:'reading.txt'}]);
       assert.fail('Unexpected request');
     };
@@ -691,6 +693,8 @@ async function firstIndexInterrupted(){
   await until(()=>e.job.links_checked&&writes.length,'A pending text read blocked the first link checkpoint');
   const saved=writes.at(-1).value;
   assert.equal(saved.model.baseline_ready,false);
+  assert.equal(saved.model.cache.art.complete,!denied);
+  if(denied)assert.equal(saved.model.cache.art.failures[0].status,403);
   assert(!saved.model.cache.art.records.notes.textFiles);
   assert(saved.model.cache.art.records.notes.nodes.some(n=>n.url.endsWith('/plain/download')));
   await e.action('/api/cancel',{});
@@ -711,13 +715,14 @@ async function firstIndexInterrupted(){
   await next.refresh();
   await next.running;
   assert.equal(next.job.error,'');
-  assert.equal(next.model.stats.reused,1);
+  assert.equal(next.model.stats.reused,denied?2:1);
+  assert.equal(next.model.cache.art.complete,!denied);
   assert.equal(text,1);
   assert.equal(next.state().content_notifications.length,0);
   const result=later.at(-1).value;
   assert(result.model.baseline_ready);
   assert.equal(result.model.cache.art.records.notes.textFiles[0].text,'Saved');
-  console.log('First-visit links survive interruption and resume just the unfinished text reads.');
+  console.log('First-visit links survive interruption and resume unfinished text reads'+(denied?' with an inaccessible folder.':'.'));
 }
 
 async function textCheckpoint(){
@@ -763,6 +768,8 @@ async function textCheckpoint(){
 
 async function cancelledText(){
   const {e}=fixture(),block=gate();
+  // A later visit has a comparison baseline, even for a newly enrolled course.
+  e.notificationBaseline={};
   e.firstList=async()=>({complete:true,items:[{id:'math',name:'Math'}]});
   const folder={...content('blocked','folder'),hasChildren:true,body:''};
   e.request=async path=>{
@@ -826,7 +833,8 @@ async function upgrade(){
 (async()=>{
   await upgrade();
   await checkpoints();
-  await firstIndexInterrupted();
+  await firstIndexInterrupted(false);
+  await firstIndexInterrupted(true);
   await textCheckpoint();
   await cancelledText();
   await displayPriority();
