@@ -1918,7 +1918,7 @@ function assignmentTable(items, key = 'submitted', label = 'Completed assignment
     return `<th scope="col" aria-sort="${active ? ascending ? 'ascending' : 'descending' : 'none'}"><button type="button" data-assignment-list="${key}" data-assignment-sort="${column}" aria-label="Sort by ${label}">${label}${active ? ascending ? ' ↑' : ' ↓' : ''}</button></th>`;
   };
   const rows = sorted.slice(page * size, page * size + size).map(item => {
-    const open = item.url ? actionButton(`data-open="${escapeAttr(item.url)}" data-title="${escapeAttr(item.title || '')}" data-id="${escapeAttr(item.id)}"`, 'Open', 'open') : '';
+    const open = item.url ? actionButton(`data-open="${escapeAttr(item.url)}" data-title="${escapeAttr(item.title || '')}" data-id="${escapeAttr(item.id)}"`, item.grade_fallback ? 'Open course grades' : 'Open', 'open') : '';
     const done = item.status === 'submitted';
     const mark = done ? item.manual ? actionButton(`data-assign-undo="${escapeAttr(item.id)}"`, 'Undo', 'undo') : ''
       : actionButton(`data-assign-mark="${escapeAttr(item.id)}"`, 'Mark done', 'submitted', 'mark-btn');
@@ -1989,15 +1989,19 @@ function assignmentView(id) {
   const back = detailReturn || "/assignments";
   const backLabel = back === "/calendar" ? "Back to calendar" : "Back";
   const descriptionHTML = assignmentDescriptionHTML(item.description_html);
+  const waiting = !item.details_available && (loading || state.job?.busy);
+  const emptyMessage = item.grade_fallback
+    ? waiting ? 'Looking for this assignment in the course. You can open course grades now.'
+      : 'WhiteBoard could not match this deadline to an assignment link. You can check the course grades in Blackboard.'
+    : waiting ? 'Assignment details are still loading. You can open the assignment in Blackboard now.'
+      : 'No instructions were included in the saved course content. Open Blackboard to check the full assignment.';
   return `<button class="outline-btn with-icon assignment-back" type="button" data-go="${back}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg><span>${backLabel}</span></button>
     <h2>${escapeHtml(item.title)}</h2>
     ${assignCard(item, true)}
     <section class="card"><h3>Instructions</h3>${descriptionHTML
       ? `<div class="assignment-description">${descriptionHTML}</div>` : item.description
       ? `<div style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(item.description)}</div>`
-      : `<p class="muted">${!item.details_available && (loading || state.job?.busy)
-        ? 'Assignment details are still loading. You can open the assignment in Blackboard now.'
-        : 'No instructions were included in the saved course content. Open Blackboard to check the full assignment.'}</p>`}</section>
+      : `<p class="muted">${emptyMessage}</p>`}</section>
     ${(item.attachments || []).length ? `<section class="card"><h3>Files and links</h3><ul>${item.attachments.map(file =>
       `<li><button class="text-btn" data-open="${escapeAttr(file.url)}" data-title="${escapeAttr(file.name)}">${openSvg()} ${escapeHtml(file.name)}</button></li>`).join('')}</ul></section>` : ''}`;
 }
@@ -3007,7 +3011,7 @@ function refreshMetricsView() {
   const savedFiles = state.content_health?.stats?.reused && state.content_nodes?.some(node => node.kind === 'file');
   const fileTime = times.first_file != null ? times.first_file + ' s' : savedFiles ? 'from cache' : '—';
   const fallbackCount = state.extension && job.links_checked
-    ? state.assignments.filter(item => item.url?.includes('/bb-mygrades-BBLEARN/myGrades?')).length : 0;
+    ? state.assignments.filter(item => item.grade_fallback).length : 0;
   if (!Object.keys(times).length) return '';
   return `<details id="refresh-measurements" data-keep-open class="card"><summary>Last refresh measurements</summary>
     ${state.extension ? `<p>First assignment ${times.first_assignment != null ? times.first_assignment + ' s' : '—'} · First file link ${fileTime}</p>` : ''}
@@ -3107,7 +3111,7 @@ function assignCard(item, withActions) {
     ? `<input class="assign-check" type="checkbox" data-assign-select="${escapeAttr(item.id)}" ${selectedAssignments.has(item.id) ? "checked" : ""} />`
     : "";
   const open = item.url
-    ? actionButton(`data-open="${escapeAttr(item.url)}" data-title="${escapeAttr(item.title || "")}" data-id="${escapeAttr(item.id || "")}"`, "Open", "open")
+    ? actionButton(`data-open="${escapeAttr(item.url)}" data-title="${escapeAttr(item.title || "")}" data-id="${escapeAttr(item.id || "")}"`, item.grade_fallback ? "Open course grades" : "Open", "open")
     : "";
   let actions = "";
   if (withActions && route === "/ignored") {

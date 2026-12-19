@@ -40,6 +40,15 @@ assert(vm.runInContext('assignmentView("b")',c).includes('No instructions were i
 vm.runInContext('loading=null;state.assignments[1].details_available=false',c);
 assert(vm.runInContext('assignmentView("b")',c).includes('No instructions were included'));
 console.log('Empty assignment instructions: active loading, finished, partial, cancelled and available details states passed.');
+vm.runInContext(`Object.assign(state.assignments[1],{grade_fallback:true,url:'https://school.example/myGrades?course_id=c'});
+  state.job.busy=true;`,c);
+assert(vm.runInContext('assignmentView("b")',c).includes('Looking for this assignment'));
+vm.runInContext('state.job.busy=false',c);
+const fallback=vm.runInContext('assignmentView("b")',c);
+assert(fallback.includes('Open course grades')&&fallback.includes('could not match this deadline'));
+assert(vm.runInContext('assignmentTable([state.assignments[1]])',c).includes('Open course grades'));
+vm.runInContext('delete state.assignments[1].grade_fallback; delete state.assignments[1].url',c);
+console.log('Unmatched deadlines label the available grade page during and after link checks.');
 vm.runInContext(`state.content_health={stats:{incomplete_courses:1},courses:[{name:'Math <3>',failures:[{scope:'folder',path:['Course contents','Unit <script>','Worksheets'],reason:'Access denied',status:403},{scope:'attachments',path:['Course contents','Unit <script>','A.pdf'],reason:'Unavailable',status:500}]}]}`,c);
 const health=vm.runInContext('contentHealthView()',c);
 assert(health.includes('Course contents / Unit &lt;script&gt; / Worksheets'));

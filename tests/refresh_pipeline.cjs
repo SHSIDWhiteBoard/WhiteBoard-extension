@@ -346,6 +346,8 @@ async function columnLinks(){
     for(const url of urls)assert.equal(WBCore.node({...row,url},'class',origin).url,url);
   }
   assert.equal(assignments[2].content_id,'','Do not open a different item with the same name');
+  assert(assignments[2].grade_fallback);
+  assert(!assignments[1].grade_fallback);
   assert.equal(assignments[3].content_id,'new','An explicit ID still wins over the grade column');
   assert(!JSON.stringify(e.model).includes('private-field'));
   assert(!calls.some(p=>/\/(survey|media)\/attachments/.test(p)));

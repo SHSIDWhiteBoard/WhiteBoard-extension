@@ -484,16 +484,17 @@ globalThis.WBCore = (()=>{
       const grade=(model.grades||[]).find(g=>g.course_id===row.course_id&&(g.assignment_id&&g.assignment_id===row.content_id||g.title.toLowerCase()===row.title.toLowerCase()));
       const confirmed=row.kind==='assignment'&&grade&&!/^(not graded|in progress|[-—]+|n\/a|未提交|未评分|)$/i.test(grade.label);
       const auto_completed=row.kind==='assignment'&&row.ts>0&&row.ts<yearAgo();
+      const grade_fallback=row.kind==='assignment'&&!!row.url?.startsWith(origin+'/webapps/bb-mygrades-BBLEARN/myGrades?');
       const base=confirmed?'submitted':row.status||'todo',manual=marked.has(row.id)||auto_completed,status=manual?'submitted':base;
       return {...row,url:row.kind==='assignment'?launch(origin,row.course_id,row.content_id,row.handler,row.url):row.url,course:c.name||'',fill:c.fill||'#f1f5f9',ink:c.ink||'#2563eb',border:palette[days<0?'overdue':days<1?'today':days<3?'soon':days<7?'week':'later'],
         when:date(row.ts),when_date:d?d.toLocaleDateString():'No date',day:d?`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`:'',
         day_label:d?dayLabel.format(d):'',iso:d?d.toISOString():'',time:d?timeLabel.format(d):'',all_day:d?d.getHours()===0&&d.getMinutes()===0:false,
-        assignment_id:row.kind==='assignment'?row.id:'',status,base_status:base,manual,auto_completed,ignored:ignored.has(row.id),finished:status==='submitted',countdown:'',submitted_ts:0,details_available:!!row.details_available||!!row.description||!!row.attachments?.length||!!model.cache?.[row.course_id]?.records?.[row.content_id]?.verified||!!job.links_checked};
+        assignment_id:row.kind==='assignment'?row.id:'',grade_fallback,status,base_status:base,manual,auto_completed,ignored:ignored.has(row.id),finished:status==='submitted',countdown:'',submitted_ts:0,details_available:!!row.details_available||!!row.description||!!row.attachments?.length||!!model.cache?.[row.course_id]?.records?.[row.content_id]?.verified||!!job.links_checked};
     };
     const calendar=classify(model.deadlines||[],model.nodes||[],model.cache).map(decorate),assignments=calendar.filter(r=>r.kind==='assignment');
     const grades=(model.grades||[]).map(g=>{
       const c=byId.get(g.course_id)||{},a=assignments.find(a=>a.course_id===g.course_id&&(a.content_id===g.assignment_id&&g.assignment_id||a.title.toLowerCase()===g.title.toLowerCase()));
-      return {...g,course:c.name||'',fill:c.fill,ink:c.ink,url:a?.url||g.url,open_label:a?'Open in Blackboard':'Open course grades',deadline_ts:a?.ts||0,deadline:a?.ts?'Due '+date(a.ts):'Deadline unavailable',due:g.posted?'Posted '+date(g.posted):'Posted date unavailable'};
+      return {...g,course:c.name||'',fill:c.fill,ink:c.ink,url:a?.url||g.url,open_label:a&&!a.grade_fallback?'Open in Blackboard':'Open course grades',deadline_ts:a?.ts||0,deadline:a?.ts?'Due '+date(a.ts):'Deadline unavailable',due:g.posted?'Posted '+date(g.posted):'Posted date unavailable'};
     });
     const graded=grades.filter(g=>!/^not graded|submitted|needs grading|in progress|^—$|^-$|^$/i.test(g.label)),pending=grades.filter(g=>!graded.includes(g));
     const allNodes=model.nodes||[];
