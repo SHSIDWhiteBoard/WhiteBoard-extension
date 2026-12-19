@@ -24,6 +24,7 @@ globalThis.WBCrawler = class {
     if(this.running||this.starting)this.cancelled=true;
     this.queue.cancel();
     this.resumeSizes?.();
+    this.wakeDashboard();
     for(const controller of this.controllers)controller.abort();
   }
   updateRanks(courses=this.model.courses){
@@ -41,10 +42,10 @@ globalThis.WBCrawler = class {
   }
   requestPriority({kind,cid,iid}){
     if(kind==='identity'||kind==='courses')return -50;
-    if(kind==='calendar')return -40;
     if(kind==='sizes'||kind==='text')return 90;
     const viewing=cid&&cid===this.focus.cid;
-    if(viewing&&iid&&iid===this.focus.iid)return kind==='details'?-35:-30;
+    if(viewing&&iid&&iid===this.focus.iid)return kind==='details'?-45:-44;
+    if(kind==='calendar')return -40;
     const rank=viewing?0:(this.courseRanks.get(cid)??4);
     if(kind==='grades')return 60+rank;
     // Keep new inventories moving across all courses even in a course with
@@ -119,7 +120,9 @@ globalThis.WBCrawler = class {
         this.check();
         const h={Accept:json?'application/json':'text/html,application/xhtml+xml','X-Requested-With':'XMLHttpRequest',...headers};
         for(const part of document.cookie.split(';')){const [name,...value]=part.trim().split('=');if(/xsrf/i.test(name))h['X-Blackboard-XSRF']=value.join('=');}
-        const res=await fetch(url,{method,headers:h,priority:metadata||textFile?'low':'auto',credentials:'same-origin',mode:'same-origin',signal:controller.signal});
+        const priority=metadata||textFile||info.kind==='grades'?'low':
+          info.cid&&info.cid===this.focus.cid?'high':'auto';
+        const res=await fetch(url,{method,headers:h,priority,credentials:'same-origin',mode:'same-origin',signal:controller.signal});
         status=res.status;
         if(new URL(res.url||url).origin!==this.origin||/\/webapps\/login|\/auth-provider/.test(new URL(res.url||url).pathname)){
           await res.body?.cancel();const error=Error('Your Blackboard session expired. Sign in on Original Blackboard.');error.auth=true;throw error;
@@ -288,11 +291,32 @@ globalThis.WBCrawler = class {
     }).finally(async()=>{
       await this.remote({type:'release',user:this.user}).catch(()=>{});this.running=null;this.cancelled=false;
       this.job.busy=false;this.job.revision++;this.job.timings.elapsed=+((performance.now()-this.started)/1000).toFixed(3);
+      this.wakeDashboard();
       this.queue.resetMetrics();
     });
     return this.job;
   }
-  async progress(){
+  wakeDashboard(){
+    this.urgentRevision=this.job.revision;
+    this.endWait?.();
+  }
+  async progress(wait){
+    // Hold the dashboard's next poll here instead of sleeping in the UI.
+    // A selected assignment or the final link check can wake it immediately.
+    // Coalesce ordinary updates and share the timer across overlapping polls.
+    if(wait?.id&&wait.id===this.job.id&&this.job.busy&&!this.external&&
+       !this.job.links_checked&&wait.revision>=(this.urgentRevision||0)){
+      this.progressWait??=new Promise(resolve=>{
+        const timer=setTimeout(()=>this.endWait?.(),300);
+        this.endWait=()=>{
+          clearTimeout(timer);
+          this.endWait=null;
+          this.progressWait=null;
+          resolve();
+        };
+      });
+      await this.progressWait;
+    }
     if(this.external){
       const peer=await this.remote({type:'peer-progress',user:this.user});
       const version=peer?.id+':'+(peer?.writes||0);
@@ -307,7 +331,7 @@ globalThis.WBCrawler = class {
         }
         this.peerVersion=version;
       }
-      if(peer?.busy)return {...peer,message:'Another tab: '+peer.message};
+      if(peer?.busy)return {...peer,external:true,message:'Another tab: '+peer.message};
       this.external=false;this.job.busy=false;this.job.revision++;
     }return this.job;
   }
@@ -320,7 +344,9 @@ globalThis.WBCrawler = class {
     return results.map(result=>result.value);
   }
   markTime(name){
-    this.job.timings[name]??=+((performance.now()-this.started)/1000).toFixed(3);
+    if(this.job.timings[name]!=null)return;
+    this.job.timings[name]=+((performance.now()-this.started)/1000).toFixed(3);
+    if(name==='first_file'||name==='first_assignment')this.wakeDashboard();
   }
   calendarReads(){
     const start=encodeURIComponent(new Date(Date.now()-186*86400000).toISOString());
@@ -341,8 +367,8 @@ globalThis.WBCrawler = class {
       const visible=dates.filter(item=>!this.excluded.has(item.course_id));
       this.model.deadlines=[...new Map(visible.map(d=>[d.course_id+':'+d.id,d])).values()];
       this.updateRanks(courses);
-      if(this.model.deadlines.some(d=>d.kind==='assignment'))this.markTime('first_assignment');
       this.job.revision++;
+      if(this.model.deadlines.some(d=>d.kind==='assignment'))this.markTime('first_assignment');
     };
     let partial=false;
     await this.parallel(reads,async (pending,index)=>{
@@ -443,6 +469,7 @@ globalThis.WBCrawler = class {
       const cid=course.id,checkFiles=!retry_failed||this.model.cache[cid]?.complete===false;
       if(checkFiles){
         this.pendingCourses.add(cid);
+        if(this.focus.assignment&&this.focus.cid===cid)this.trackRead(this.prioritizeAssignment());
         const publish=rows=>{
           if(!active.has(cid)){
             const latest=Math.max(0,...rows.map(WBCore.modified));
@@ -490,6 +517,7 @@ globalThis.WBCrawler = class {
       // currently visible rows, so replaced attachment links cannot accumulate.
       this.stage('file_links','Course links checked. Finishing grades, text and sizes…',.82);
       this.job.links_checked=true;
+      this.wakeDashboard();
       if(!retry_failed&&!this.textTasks.length)this.model.baseline_ready=true;
       this.scheduleCheckpoint(true);
       const text=this.parallel(this.textTasks,task=>task(),6);
@@ -791,8 +819,10 @@ globalThis.WBCrawler = class {
     let course=this.previews.get(cid);
     if(!course){course=new Map();this.previews.set(cid,course);}
     course.set(iid,nodes);this.contentChanged(cid);
-    if(nodes.some(n=>n.kind==='file'&&n.url))this.markTime('first_file');
     this.job.revision++;
+    if(nodes.some(n=>n.kind==='file'&&n.url))this.markTime('first_file');
+    if(this.focus.cid===cid&&this.focus.iid===iid&&this.focus.assignment&&
+       nodes.some(n=>n.description_html||n.attachments?.length))this.wakeDashboard();
   }
   previewRows(course,rows){
     // An early view is disposable. Keep the last verified snapshot for
@@ -1247,7 +1277,7 @@ globalThis.WBCrawler = class {
       await this.progress();
       return body?.calendar_references?this.dashboard(body.content_token):this.state(body?.content_token);
     }
-    if(path==='/api/progress')return this.progress();
+    if(path==='/api/progress')return this.progress(body?.wait);
     if(path==='/api/session'){
       await this.verify();
       return {auth_required:!!this.job.auth_required,notification_cutoff:Date.now()-WBCore.notificationLifetime};

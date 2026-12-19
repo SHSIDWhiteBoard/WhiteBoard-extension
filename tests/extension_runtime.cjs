@@ -152,6 +152,7 @@ async function main() {
   assert.deepEqual(order,['view','filter','favorite','soon','other']);
   await priorities.action('/api/priority',{assignment:'essay'});
   assert(priorities.requestPriority({cid:'soon',iid:'work',kind:'details'})<priorities.requestPriority({cid:'soon',kind:'inventory'}));
+  assert(priorities.requestPriority({cid:'soon',iid:'work',kind:'details'})<priorities.requestPriority({kind:'calendar'}));
   const adaptive=new context.WBRequestQueue(()=>0);
   const sampleRequest=async elapsed=>{await adaptive.acquire({});adaptive.release({kind:'inventory'},'list',0,200,elapsed);};
   for(let i=0;i<50;i++)await sampleRequest(650);

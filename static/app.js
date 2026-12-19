@@ -922,10 +922,11 @@ async function pollJob() {
   const mine = ++pollGen;
   let failures = 0;
   let shownRevision = 0;
+  let wait;
   while (mine === pollGen) {
     let job = null;
     try {
-      job = await api("/api/progress");
+      job = await api("/api/progress", wait ? { wait } : undefined);
       if (mine !== pollGen) return;
     } catch (error) {
       if (mine !== pollGen) return;
@@ -978,8 +979,11 @@ async function pollJob() {
       if (note && job.error) note.textContent = job.error;
       return;
     }
-    const interval = state.extension && !job.links_checked ? 250 : 500;
-    await new Promise((resolve) => setTimeout(resolve, interval));
+    // The owner can wake this poll as soon as priority work is available.
+    // Other tabs continue polling only the owner's saved checkpoints.
+    wait = state.extension && job.id && !job.external && !job.links_checked
+      ? { id: job.id, revision: shownRevision } : null;
+    if (!wait) await new Promise((resolve) => setTimeout(resolve, 500));
   }
 }
 
