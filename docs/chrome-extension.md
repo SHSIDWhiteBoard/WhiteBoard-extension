@@ -82,6 +82,18 @@ choice lasts for that tab during the browser session. Click **Open WhiteBoard**
 to return. The Settings sign-out control returns to Original Blackboard; use
 Blackboard's own sign-out button to end your school session.
 
+### If WhiteBoard does not open
+
+WhiteBoard retries interrupted startup messages automatically. You can keep
+using Blackboard until the dashboard is ready. If the dashboard stays hidden,
+click **Open WhiteBoard** or **Retry WhiteBoard** at the top of Blackboard.
+This starts a fresh dashboard and keeps any course refresh already in progress.
+If a connection warning appears above your courses, the loaded links remain
+available. Use **Refresh** to check for updates again.
+
+After reloading or updating the extension, refresh the Blackboard tab too.
+Chrome disconnects tabs that are still running the previous extension code.
+
 ## Search in Contents
 
 Search starts in **Relevance** order. Try `math IA paper` to find `Paper.pdf`
