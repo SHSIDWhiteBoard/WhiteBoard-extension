@@ -24,16 +24,20 @@ globalThis.WBCore = (()=>{
   function textHTML(value){
     const raw=rawHTML(value);
     if(!raw)return '';
-    const doc=new DOMParser().parseFromString(String(raw),'text/html');
+    return documentText(new DOMParser().parseFromString(raw,'text/html'));
+  }
+  function documentText(doc){
     doc.querySelectorAll('script,style,template,noscript').forEach(n=>n.remove());
     doc.querySelectorAll('br,p,div,li').forEach(n=>n.append('\n'));
     return (doc.body.textContent||'').replace(/[ \t]+/g,' ').replace(/\n\s*\n/g,'\n').trim();
   }
   function resources(value,origin,linksOnly=false){
     const raw=rawHTML(value);
-    if(!raw)return [];
     if(!raw.includes('<'))return [];
-    const doc=new DOMParser().parseFromString(String(raw),'text/html'),seen=new Set(),found=[];
+    return documentResources(new DOMParser().parseFromString(raw,'text/html'),origin,linksOnly);
+  }
+  function documentResources(doc,origin,linksOnly){
+    const seen=new Set(),found=[];
     for(const element of doc.querySelectorAll(linksOnly?'a[href]':'a[href],iframe[src],embed[src],object[data],video[src],audio[src],source[src],img[src]')){
       const target=(element.getAttribute('href')||element.getAttribute('src')||element.getAttribute('data')||'').trim();
       if(target.startsWith('#'))continue;
@@ -43,17 +47,22 @@ globalThis.WBCore = (()=>{
       found.push({url,name});
     }return found;
   }
-  function contentResources(raw,origin,linksOnly=false){
+  function contentDescription(raw,origin,primary,linksOnly=false){
     const links=[],seen=new Set(),parsed=new Set();
+    let main;
     for(const value of [raw.body,raw.description,...(raw.extraDescriptions||[])]){
       const html=rawHTML(value);
-      if(!html||parsed.has(html))continue;
+      if(!html.includes('<')||parsed.has(html))continue;
       parsed.add(html);
-      for(const link of resources(html,origin,linksOnly)){
+      const doc=new DOMParser().parseFromString(html,'text/html');
+      if(html===primary)main=doc;
+      for(const link of documentResources(doc,origin,linksOnly)){
         if(!seen.has(link.url)){links.push(link);seen.add(link.url);}
       }
     }
-    return links;
+    // Collect links before text extraction changes the detached document.
+    // Keep the original HTML for safe rendering and notification comparisons.
+    return {description:main?documentText(main):textHTML(primary),description_html:primary,attachments:links};
   }
   function withDescriptions(item,source){
     const body=rawHTML(source.body),description=rawHTML(source.description);
@@ -122,7 +131,7 @@ globalThis.WBCore = (()=>{
       kind:work?'assignment':'other',classification_pending:!work&&!!cid&&!event,
       column_id:work?String(pick(raw,'gradeColumnId','gradableItemId','itemSourceId')||(/^GradebookColumn$/i.test(source)?raw.id:'')||''):'',
       handler:type,url:work?(iid||explicit?launch(origin,cid,iid,type,explicit):origin+'/webapps/bb-mygrades-BBLEARN/myGrades?course_id='+encodeURIComponent(cid)):safeURL(explicit,origin),
-      status:/submitted|completed|graded/i.test(String(raw.status||''))?'submitted':'todo',description:textHTML(raw.description||raw.body),description_html:rawHTML(raw.description||raw.body),attachments:contentResources(raw,origin)};
+      status:/submitted|completed|graded/i.test(String(raw.status||''))?'submitted':'todo',...contentDescription(raw,origin,rawHTML(raw.description||raw.body))};
   });}
   function node(raw,cid,origin){
     const iid=String(raw.id||raw.contentId||''),type=handler(raw),h=typeof raw.contentHandler==='object'&&raw.contentHandler||{};
@@ -149,7 +158,7 @@ globalThis.WBCore = (()=>{
     const size=Number(pick(raw,'size','sizeBytes','fileSize')??pick(h,'size','sizeBytes','fileSize'));
     return {id:cid+':'+iid,source_id:iid,course_id:cid,parent_id:raw.parentId?cid+':'+raw.parentId:'',name,kind,handler:type,extension:ext.toLowerCase(),url,
       column_id:work?String(h.gradeColumnId||''):'',
-      size:Number.isFinite(size)&&size>=0?size:null,date_ts:stamp(raw.created||raw.modified),description:textHTML(body),description_html:rawHTML(body),attachments:contentResources(raw,origin,folder),due:stamp(raw.dueDate||raw.availability?.adaptiveRelease?.endDate)};
+      size:Number.isFinite(size)&&size>=0?size:null,date_ts:stamp(raw.created||raw.modified),...contentDescription(raw,origin,body,folder),due:stamp(raw.dueDate||raw.availability?.adaptiveRelease?.endDate)};
   }
   // Classic Learn lists attachments separately from rich text. Parse a
   // disconnected template so the page cannot run scripts or load its media.

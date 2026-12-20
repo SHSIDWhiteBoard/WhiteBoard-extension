@@ -44,6 +44,34 @@ async function until(test,label){
   assert.fail(label);
 }
 
+function descriptionParsing(){
+  const parser=globalThis.DOMParser,parsed=[];
+  const body='<p>Reading</p>',description='<p>Calendar</p>';
+  const raw={id:'essay',body:{rawText:body},description,extraDescriptions:[body,description]};
+  globalThis.DOMParser=class {
+    parseFromString(html){
+      parsed.push(html);
+      const name=html===body?'Reading':'Calendar';
+      return {body:{textContent:name},querySelectorAll:selector=>selector.includes('a[href]')?
+        [{textContent:name,getAttribute:k=>k==='href'?'/'+name+'.pdf':null}]:[]};
+    }
+  };
+  try{
+    const item=WBCore.node(raw,'math',origin);
+    assert.deepEqual(parsed,[body,description]);
+    assert.equal(item.description,'Reading');
+    assert.equal(item.description_html,body);
+    assert.deepEqual(item.attachments.map(a=>a.name),['Reading','Calendar']);
+    parsed.length=0;
+    const [day]=WBCore.calendar([raw],[],origin);
+    assert.deepEqual(parsed,[body,description]);
+    assert.equal(day.description,'Calendar');
+    assert.equal(day.description_html,description);
+    assert.deepEqual(day.attachments,item.attachments);
+  }finally{globalThis.DOMParser=parser;}
+  console.log('Each distinct description is parsed once, with both link sets and the correct primary text retained.');
+}
+
 async function displayPriority(){
   const {e}=fixture(),saved=globalThis.document;
   globalThis.document={hidden:false};
@@ -1138,6 +1166,7 @@ async function upgrade(){
 }
 
 (async()=>{
+  descriptionParsing();
   await upgrade();
   await checkpoints();
   await firstIndexInterrupted(false);
