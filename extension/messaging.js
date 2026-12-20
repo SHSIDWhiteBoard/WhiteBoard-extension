@@ -9,12 +9,28 @@ globalThis.WBMessaging = (() => {
   const disconnected = /message (?:channel|port) closed|receiving end does not exist|disconnected port|could not establish connection/i;
   const delays = [100, 300, 900];
 
+  // Chrome can keep a channel open without ever resolving the request.
+  // Bound the reads that block startup and the idempotent ready signal.
+  // The initial state request may legitimately wait for school sign-in.
+  async function request(message) {
+    const timeout = message.type === 'mode' ? 2500 : message.type === 'load' ? 8000 :
+      message.type === 'ui' && message.path === '/api/ready' ? 2500 : 0;
+    const reply = chrome.runtime.sendMessage(message);
+    if (!timeout) return reply;
+    let timer;
+    try {
+      return await Promise.race([reply, new Promise(resolve => { timer = setTimeout(resolve, timeout); })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function send(message) {
     const ui = message.type === 'ui';
     const safe = ui ? repeatableUI.has(message.path) : repeatable.has(message.type);
     for (let attempt = 0; ; attempt++) {
       try {
-        const result = await chrome.runtime.sendMessage(message);
+        const result = await request(message);
         // A missing reply and an explicit null (no saved account) differ.
         if (result != null) {
           if (!result.ok) throw Error(result.error || 'WhiteBoard could not complete this request.');

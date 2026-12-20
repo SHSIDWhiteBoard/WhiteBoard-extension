@@ -9,8 +9,11 @@ for (const name of files) new vm.Script(fs.readFileSync(`extension/${name}.js`, 
 
 async function reconnect() {
   const channel='A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received';
-  const runtime={},delays=[];
-  const context=vm.createContext({chrome:{runtime},setTimeout(fn,ms){delays.push(ms);queueMicrotask(fn);}});
+  const runtime={},delays=[],timers=new Set();
+  const context=vm.createContext({chrome:{runtime},setTimeout(fn,ms){
+    if(ms<1000){delays.push(ms);queueMicrotask(fn);return;}
+    const timer=setImmediate(fn);timers.add(timer);return timer;
+  },clearTimeout(timer){timers.delete(timer);clearImmediate(timer);}});
   vm.runInContext(fs.readFileSync('extension/messaging.js','utf8'),context);
   const {send}=context.WBMessaging;
   const ui=path=>({type:'ui',path,body:{}});
@@ -30,6 +33,18 @@ async function reconnect() {
     assert.equal(await send(message),value);
     assert.deepEqual(delays,[100,300,900]);
     assert.equal(calls,4);
+  }
+  for(const message of [{type:'mode'},{type:'load'},ui('/api/ready')]){
+    let calls=0,late;
+    runtime.sendMessage=()=>++calls===1 ? new Promise(resolve=>{late=resolve;}) : Promise.resolve({ok:true,value:false});
+    assert.equal(await send(message),false);
+    late({ok:true,value:true});
+    assert.equal(calls,2,'A silent first listener must not block startup');
+    calls=0;
+    runtime.sendMessage=()=>{calls++;return new Promise(()=>{});};
+    await assert.rejects(send(message),/could not reconnect/);
+    assert.equal(calls,4);
+    assert.equal(timers.size,0,'Startup timers must be cleaned up');
   }
   let calls=0;
   runtime.sendMessage=async()=>{calls++;throw Error('The message port closed before a response was received.');};
