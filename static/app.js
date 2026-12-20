@@ -1178,7 +1178,17 @@ function paintChrome() {
   }
   if (busySlot) {
     const on = busy || state.google_busy;
-    busySlot.innerHTML = loading ? `<div class="sync-status" role="status">${escapeHtml(loading.message)} <button id="cancel-loading" class="text-btn">Cancel refresh</button>${state.partial ? '<span>Some details are still being verified.</span>' : ''}</div>` : `<div class="busy-bar ${on ? "" : "idle"}"><span></span></div>`;
+    if (loading) {
+      // Keep Cancel focused and clickable as the final course count changes.
+      if (!busySlot.querySelector('.sync-status')) busySlot.innerHTML = `<div class="sync-status">
+        <div class="sync-message"><span role="status"></span> <span class="muted">Some details are still being verified.</span></div>
+        <button id="cancel-loading" class="text-btn">Cancel refresh</button></div>`;
+      const status = busySlot.querySelector('[role="status"]');
+      if (status.textContent !== loading.message) status.textContent = loading.message;
+      busySlot.querySelector('.muted').hidden = !state.partial;
+    } else {
+      busySlot.innerHTML = `<div class="busy-bar ${on ? "" : "idle"}"><span></span></div>`;
+    }
   }
 }
 
@@ -3016,6 +3026,7 @@ function refreshMetricsView() {
   return `<details id="refresh-measurements" data-keep-open class="card"><summary>Last refresh measurements</summary>
     ${state.extension ? `<p>First assignment ${times.first_assignment != null ? times.first_assignment + ' s' : '—'} · First file link ${fileTime}</p>` : ''}
     <p>Deadlines checked ${times.deadlines ?? '—'} s · Links checked ${times.file_links ?? '—'} s${times.links_displayed != null ? ` · Links displayed ${times.links_displayed} s` : ''} · Total ${times.complete ?? times.elapsed ?? '—'} s</p>
+    ${state.extension && times.last_course_wait != null ? `<p>Time waiting for the last course · ${times.last_course_wait} s</p>` : ''}
     ${state.extension ? `<p>${job.writes || 0} local saves · Up to ${metrics.peak || 0} simultaneous requests · ${metrics.bulk_files || 0} file IDs verified from native metadata · ${metrics.folder_items || 0} items checked through folder listings</p>
       ${fallbackCount ? `<p>${fallbackCount} calendar entries open course grades because no matching activity link was available.</p>` : ''}
       ${state.content_health?.courses?.length || state.errors?.calendar ? '<p>Some links could not be verified. See refresh coverage in Contents.</p>' : ''}` : ''}

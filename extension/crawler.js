@@ -141,7 +141,6 @@ globalThis.WBCrawler = class {
         }
         if([429,503].includes(res.status)){
           const raw=res.headers.get('retry-after');const parsed=raw!=null&&raw.trim()!==''&&Number.isFinite(Number(raw))?Math.max(0,Number(raw)):Math.max(0,(Date.parse(raw)-Date.now())/1000);
-          this.job.message='Blackboard requested a pause; you can keep browsing or cancel.';
           this.queue.pause(1000*(Number.isFinite(parsed)?parsed:2**attempt+Math.random()));await res.body?.cancel();
           if(attempt<2)continue;return {status:res.status,data:null,text:''};
         }
@@ -312,6 +311,32 @@ globalThis.WBCrawler = class {
     this.urgentRevision=this.job.revision;
     this.endWait?.();
   }
+  localProgress(){
+    // The status line can change on each poll without rebuilding the
+    // dashboard, saving a course name or waking a tab for a timer tick.
+    const job=this.job;
+    if(!job.busy||job.auth_required||this.cancelled)return job;
+    const pause=this.queue.pauseUntil-Date.now();
+    if(pause>0)return {...job,message:`Blackboard requested a pause. Resuming in ${Math.ceil(pause/1000)} s.`};
+    const links=this.linkProgress;
+    if(links?.remaining.size===1){
+      const [[cid,work]]=links.remaining;
+      const name=this.model.courses.find(c=>c.id===cid)?.name;
+      const course=name?(name.length>45?name.slice(0,44)+'…':name):'Checking course activity';
+      const elapsed=Math.floor((performance.now()-links.since)/1000);
+      const count=links.total>1?`Checked ${links.total-1} of ${links.total} courses. `:'';
+      let step=work.folders?`${work.folders} folder${work.folders===1?'':'s'} checked`:'Reading contents';
+      if(work.items)step=work.items.done<work.items.total
+        ?`${work.items.done} of ${work.items.total} items checked`:'Finishing link checks';
+      return {...job,message:count+course+' · '+step+(elapsed>0?` · ${elapsed} s`:'')};
+    }
+    if(links&&!links.remaining.size&&job.timings.deadlines==null)
+      return {...job,message:'Courses checked. Waiting for calendar dates…'};
+    const sizes=this.sizeProgress;
+    if(job.links_checked&&sizes&&sizes.done<sizes.total)
+      return {...job,message:`Course links checked. Checking file sizes in the background · ${sizes.done} of ${sizes.total}`};
+    return job;
+  }
   async progress(wait){
     // Hold the dashboard's next poll here instead of sleeping in the UI.
     // A selected assignment or the final link check can wake it immediately.
@@ -345,7 +370,7 @@ globalThis.WBCrawler = class {
       }
       if(peer?.busy)return {...peer,external:true,message:'Another tab: '+peer.message};
       this.external=false;this.job.busy=false;this.job.revision++;
-    }return this.job;
+    }return this.localProgress();
   }
   async join(promises){
     // Never release the refresh lease while another branch can still publish.
@@ -469,6 +494,8 @@ globalThis.WBCrawler = class {
       active.set(course.id,{...course,activity});
       this.model.courses=courses.filter(c=>active.has(c.id)).map(c=>active.get(c.id));
     };
+    const progress=this.linkProgress={total:courses.length,since:performance.now(),
+      remaining:new Map(courses.map(c=>[c.id,{folders:0}]))};
     let completed=0;
     const gradeTasks=[];
     const loadGrades=async course=>{
@@ -527,10 +554,14 @@ globalThis.WBCrawler = class {
     const calendar=retry_failed?null:this.calendars(courses,calendarRequests);
     const links=this.parallel(ordered,async course=>{
       await checkCourse(course);
+      progress.remaining.delete(course.id);
+      if(progress.remaining.size===1)progress.since=performance.now();
+      if(!progress.remaining.size)this.job.timings.last_course_wait=+((performance.now()-progress.since)/1000).toFixed(3);
       this.stage('checking_links',`Checked ${++completed} of ${courses.length} courses. New links appear as they arrive.`,.1+.7*completed/Math.max(1,courses.length));
     },ordered.length);
     try{
       await this.join([calendar,links]);
+      this.linkProgress=null;
       // Retain raw calendar evidence. The dashboard matches it against the
       // currently visible rows, so replaced attachment links cannot accumulate.
       this.stage('file_links','Course links checked. Finishing grades, text and sizes…',.82);
@@ -546,6 +577,7 @@ globalThis.WBCrawler = class {
         if(this.textTasks.length)this.scheduleCheckpoint(true);
       }),this.checkSizes()]);
     }finally{
+      this.linkProgress=null;this.sizeProgress=null;
       const errors=await Promise.all(gradeTasks);
       this.pendingCourses.clear();
       await Promise.all(this.extraReads);
@@ -616,7 +648,7 @@ globalThis.WBCrawler = class {
       if(!byURL.has(node.url))byURL.set(node.url,[]);
       byURL.get(node.url).push(node);
     }
-    let checked=0;
+    const sizes=this.sizeProgress={done:0,total:byURL.size};
     const probe=async group=>{
       const node=group[0];
       const api=/\/attachments\/[^/]+\/download/.test(node.url);
@@ -634,8 +666,8 @@ globalThis.WBCrawler = class {
         target.size=node.size;target.size_checked=Date.now();
         if(node.size!=null)this.contentChanged(target.course_id);
       }
-      if(++checked%128===0)this.job.revision++;
-      if(checked%512===0)this.scheduleCheckpoint();
+      if(++sizes.done%128===0)this.job.revision++;
+      if(sizes.done%512===0)this.scheduleCheckpoint();
     };
     // When a busy browser missed the display window, let a single probe
     // make progress without filling every connection before the first frame.
@@ -760,6 +792,7 @@ globalThis.WBCrawler = class {
     // Start the next level as each branch arrives. One slow sibling must
     // not hold up a whole level of folders. Keep the same per-course cap.
     const reading=new Map();
+    const work=this.linkProgress?.remaining.get(cid);
     try{
       while(queue.length||reading.size){
         while(queue.length&&reading.size<10&&seen.size<500&&inv.items.length<5000){
@@ -772,6 +805,7 @@ globalThis.WBCrawler = class {
         const {parent,children}=await Promise.race(reading.values());
         reading.delete(parent);
         this.check();
+        if(work)work.folders++;
         if(!children.complete){
           inv.complete=false;inv.reason=children.reason;
           inv.failures.push({item_id:parent,scope:'folder',reason:children.reason,status:children.status});
@@ -1052,7 +1086,9 @@ globalThis.WBCrawler = class {
       if(!full&&!prior?.resource_version&&this.reusable(raw,prior,false)&&prior.nodes.some(n=>n.id.includes(':attachment:')))continue;
       attachmentReads.set(raw,attachmentsFor(raw));
     }
-    const resolveItems=this.parallel(changed,async raw=>{
+    const progress=this.linkProgress?.remaining.get(cid);
+    if(progress)progress.items={done:inv.items.length-changed.length,total:inv.items.length};
+    const resolveItem=async raw=>{
       this.check();
       const iid=String(raw.id),previous=records[iid],rev=WBCore.revision(raw);
       const folder=raw.hasChildren||/folder|lesson/.test(WBCore.handler(raw))||previous?.nodes?.[0]?.kind==='folder';
@@ -1140,6 +1176,10 @@ globalThis.WBCrawler = class {
       needText(record);
       this.model.stats[previous?'changed':'added']++;
       this.preview(cid,iid,nodes);
+    };
+    const resolveItems=this.parallel(changed,async raw=>{
+      await resolveItem(raw);
+      if(progress)progress.items.done++;
     },changed.length);
     // Wait for overlapping reads even when an earlier detail check failed.
     await this.join([resolveItems,...new Set(bulk.values()),...new Set(folderReads.values()),...attachmentReads.values()]);

@@ -601,6 +601,20 @@ def main():
             peer_job=peer_frame.evaluate("api('/api/refresh')")
             assert peer_job['busy'] and 'Another Blackboard tab' in peer_job['message'],peer_job
             page.bring_to_front()
+            ui.locator('.sync-status').filter(has_text='Checked 2 of 3 courses.').wait_for()
+            cancel=ui.locator('#cancel-loading').element_handle()
+            # Chrome can suspend either background renderer. Let both tabs
+            # process the request and reply, then inspect the peer's own UI.
+            deadline=time.monotonic()+20
+            while time.monotonic()<deadline:
+                peer.bring_to_front()
+                peer.wait_for_timeout(200)
+                status=peer_frame.evaluate("document.querySelector('.sync-status')?.textContent || ''")
+                page.bring_to_front()
+                if 'Another tab: Checked 2 of 3 courses.' in status:break
+                page.wait_for_timeout(200)
+            assert 'Another tab: Checked 2 of 3 courses.' in status,status
+            assert cancel.evaluate("button=>button===document.querySelector('#cancel-loading')")
             paused_at=time.monotonic()
             held_inventory.pop().fulfill(status=429,headers={'Retry-After':'3'},content_type='application/json',body='{}')
             finished()
@@ -857,6 +871,7 @@ def main():
             ui.locator('[data-folder="submitted"][aria-expanded="true"]').wait_for()
             ui.locator('.assignment-name').filter(has_text='Essay').first.click()
             ui.locator('.assignment-description').filter(has_text='Selected instructions').wait_for()
+            ui.locator('.sync-status').filter(has_text='Checked 2 of 3 courses. Math').filter(has_text='items checked').wait_for()
             assert frame().evaluate("""()=>!state.job.links_checked && ['/clicked.pdf','/extra-clicked.pdf'].every(path=>
                 state.content_nodes.some(n=>n.url.endsWith(path)))""")
             assert len(held_attachments)==1
@@ -938,6 +953,7 @@ def main():
             frame().evaluate('render()')
             assert ui.locator('#refresh-measurements').evaluate('panel=>panel.open')
             assert '2 items checked through folder listings' in ui.locator('#refresh-measurements').inner_text()
+            assert 'Time waiting for the last course' in ui.locator('#refresh-measurements').inner_text()
             # A longer interruption must leave one of the two interfaces
             # usable. Manual frame recovery reuses the existing account.
             ctx.close()

@@ -79,9 +79,12 @@ async function displayPriority(){
     e.resumeSizes();
     await until(()=>reads>0,'A missing frame blocked all size checks');
     assert.equal(reads,1,'Size checks monopolized the connection before the dashboard appeared');
+    e.job.busy=true;
+    assert.match(e.localProgress().message,/file sizes in the background · 0 of 15/);
     await e.action('/api/links-displayed',{id:'current'});
     held.resolve();
     await until(()=>reads===11,'Size probes did not resume after display');
+    assert.match(e.localProgress().message,/1 of 15/);
     next.resolve();
     await slow;
     assert.equal(reads,15);
@@ -169,6 +172,7 @@ async function progressive(){
   assert(updated.calendar[0].attachments.some(a=>a.url.endsWith('/b/download')));
   const beforeCalendar=updated.content_token;
   assert(!e.job.links_checked,'Do not report all links checked before the last calendar reply');
+  assert.match((await e.progress()).message,/Waiting for calendar dates/);
   const checked=e.action('/api/progress',{wait:{id:e.job.id,revision:e.job.revision}});
   assert(e.progressWait);
   slowCalendar.resolve();
@@ -189,6 +193,51 @@ async function progressive(){
   assert.equal(e.previews.size,0);
   assert.equal(e.detailRequests.size,0);
   console.log('Calendar, slow course, foreground assignment, grades, file links and sizes progress independently.');
+}
+
+async function lastCourseProgress(){
+  const {e,writes}=fixture(),folder=gate(),attachment=gate();
+  const courses=Array.from({length:41},(_,i)=>({id:'fast'+i,name:'Finished '+i}));
+  courses.push({id:'slow',name:'Music & Art'});
+  e.firstList=async()=>({complete:true,items:courses});
+  e.courseGrades=async()=>[];
+  e.checkSizes=async()=>{};
+  e.request=async path=>{
+    const p=new URL(path,origin).pathname;
+    if(p.endsWith('/slow/contents'))return json(['early','late'].map(id=>({...content(id,'folder'),body:''})));
+    if(p.endsWith('/late/children')){
+      await folder.wait;
+      return json([{...content('essay','assignment'),body:'Instructions'}]);
+    }
+    if(p.endsWith('/essay/attachments')){
+      await attachment.wait;
+      return json([{id:'file',fileName:'Prompt.pdf'}]);
+    }
+    return json([]);
+  };
+  await e.refresh();
+  await until(()=>e.localProgress().message.includes('1 folder checked')&&e.linkProgress.remaining.size===1,
+    'Missing final folder progress');
+  const oldRevision=e.job.revision;
+  e.linkProgress.since-=3000;
+  const progress=()=>e.action('/api/progress',{});
+  assert.match((await progress()).message,/Checked 41 of 42 courses\. Music & Art · 1 folder checked · \d+ s/);
+  assert.equal(e.job.revision,oldRevision,'Elapsed time should not invalidate the dashboard');
+  e.queue.pauseUntil=Date.now()+30000;
+  assert.match((await progress()).message,/Blackboard requested a pause/);
+  e.queue.pauseUntil=0;
+  folder.resolve();
+  await until(()=>e.localProgress().message.includes('2 of 3 items checked'),'Missing final item progress');
+  assert(!e.job.links_checked&&!e.model.cache.slow);
+  assert(e.state().content_nodes.some(n=>n.name==='essay'));
+  attachment.resolve();await e.running;
+  assert.equal(e.job.error,'');
+  assert(e.job.links_checked&&e.job.timings.last_course_wait>=3);
+  assert(e.model.nodes.some(n=>n.name==='Prompt.pdf'));
+  assert(!e.linkProgress&&!e.sizeProgress);
+  assert(!JSON.stringify(e.job).includes('Music & Art'),'Keep course names out of refresh measurements');
+  assert(!writes.some(w=>JSON.stringify(w).includes('last_course_wait')));
+  console.log('At 41 of 42, real folder and item progress, wait time and server pauses update until the last URL arrives.');
 }
 
 async function renewedCoursePriority(){
@@ -1032,6 +1081,7 @@ async function upgrade(){
   await cancelledText();
   await displayPriority();
   await progressive();
+  await lastCourseProgress();
   await renewedCoursePriority();
   await foregroundDuringBulk();
   await clickWhileAttachmentsLoad();
