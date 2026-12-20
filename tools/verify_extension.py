@@ -53,6 +53,7 @@ def main():
         calls=[];errors=[]
         held_identity=[]
         held_script=[]
+        held_inventory=[]
         held_attachments=[]
         state['hold_first_identity']=True
         state['hold_portal_script']=True
@@ -62,6 +63,9 @@ def main():
             if path.startswith('/learn/api/') or 'myGrades' in path:
                 assert 'session=fixture' in request.all_headers().get('cookie',''), 'School cookie missing'
             status=200;data=None
+            if path.endswith('/contents') and state.pop('hold_inventory',False):
+                held_inventory.append(route)
+                return
             if path.endswith('/contents') and state.pop('throttle',False):
                 route.fulfill(status=429,headers={'Retry-After':'3'},content_type='application/json',body='{}');return
             if path.endswith('/users/me'):
@@ -223,7 +227,7 @@ def main():
                 while time.monotonic()<end:
                     if frame().evaluate("!!(state?.job?.id && state.files_indexed && !loading && !state.job.busy)"):return
                     page.wait_for_timeout(100)
-                raise AssertionError(frame().evaluate('({loading,jobError,state})'))
+                raise AssertionError(frame().evaluate('({loading,jobError,job:state?.job,indexed:state?.files_indexed})'))
             finished()
             redraw_portal()
             assert dashboard.is_visible() and dashboard.get_attribute('src')==view
@@ -579,14 +583,30 @@ def main():
             assert frame().evaluate('state.content_health.courses.length')==0
             print('Nested folder failure paths, separate HTTP errors, attachment paths, retained files and retry cleanup passed.',flush=True)
             # One account refreshes in one tab; another tab reads its checkpoints.
-            state['throttle']=True
+            # Open the second tab before starting the refresh. Keep a real
+            # listing pending until the peer has observed the current owner.
+            # Browser startup time must not decide who holds the lease.
+            peer=ctx.new_page()
+            peer.goto(ORIGIN+'/webapps/login/')
+            page.bring_to_front()
+            state['hold_inventory']=True
             frame().evaluate('refreshNow(true)')
-            peer=ctx.new_page();peer.goto(ORIGIN+'/webapps/portal/execute/tabs/tabAction')
+            deadline=time.monotonic()+30
+            while not held_inventory and time.monotonic()<deadline:page.wait_for_timeout(50)
+            assert held_inventory
+            peer.bring_to_front()
+            peer.goto(ORIGIN+'/webapps/portal/execute/tabs/tabAction')
             peer.frame_locator(DASHBOARD).locator('#shell').wait_for()
             peer_frame=next(f for f in peer.frames if f.url.startswith('chrome-extension://') and '/ui/index.html' in f.url)
             peer_job=peer_frame.evaluate("api('/api/refresh')")
             assert peer_job['busy'] and 'Another Blackboard tab' in peer_job['message'],peer_job
-            finished();peer.close()
+            page.bring_to_front()
+            paused_at=time.monotonic()
+            held_inventory.pop().fulfill(status=429,headers={'Retry-After':'3'},content_type='application/json',body='{}')
+            finished()
+            assert time.monotonic()-paused_at>=2.9
+            assert frame().evaluate('state.job.metrics.classes.inventory.retries>=1')
+            peer.close()
             state['throttle']=True
             frame().evaluate('refreshNow(true)')
             frame().evaluate("api('/api/cancel')")
