@@ -240,6 +240,71 @@ async function lastCourseProgress(){
   console.log('At 41 of 42, real folder and item progress, wait time and server pauses update until the last URL arrives.');
 }
 
+async function stalledLink(){
+  const {e}=fixture(),saved={fetch:globalThis.fetch,document:globalThis.document,
+    setTimeout:globalThis.setTimeout,clearTimeout:globalThis.clearTimeout};
+  const timers=new Set(),signals=[];
+  const fire=ms=>{
+    const timer=[...timers].find(t=>t.ms===ms);
+    assert(timer,'Missing '+ms+' ms timer');
+    timers.delete(timer);timer.fn();
+  };
+  const path='/learn/api/public/v1/courses/slow/contents';
+  const pending=new Map([['slow',{}],['fast',{}]]);
+  e.linkProgress={quickRetry:true,remaining:pending};
+  e.sleep=async()=>{};
+  try{
+    globalThis.document={cookie:'',hidden:false};
+    globalThis.setTimeout=(fn,ms)=>{const timer={fn,ms};timers.add(timer);return timer;};
+    globalThis.clearTimeout=timer=>timers.delete(timer);
+    globalThis.fetch=async(url,{signal})=>{
+      signals.push(signal);
+      if(signals.length===1)await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
+      return {status:200,body:null};
+    };
+    const request=e.request(path);
+    await until(()=>signals.length===1,'Missing course request');
+    fire(6000);
+    assert(!signals[0].aborted,'Another course is still running');
+    pending.delete('fast');
+    document.hidden=true;fire(1000);
+    assert(!signals[0].aborted,'Suspended tabs should not prompt a retry');
+    document.hidden=false;
+    e.queue.pauseUntil=Date.now()+60000;fire(1000);
+    assert(!signals[0].aborted,'Honor server pauses');
+    e.queue.pauseUntil=0;
+    const other={kind:'grades'};
+    await e.queue.acquire(other);
+    fire(1000);
+    assert(!signals[0].aborted,'Wait for other requests to drain');
+    e.queue.release(other,'grades',0,200,100);
+    fire(1000);
+    assert(signals[0].aborted);
+    assert.equal((await request).status,200);
+    assert.equal(signals.length,2);
+    assert.equal(e.queue.metrics.classes.inventory.retries,1);
+    assert(e.queue.metrics.stalled_link_retry);
+    assert.equal(timers.size,0);
+    assert(!e.watchLastLink({kind:'inventory',cid:'slow'},new AbortController()),'One early retry per refresh');
+    e.linkProgress.quickRetry=true;
+    assert(!e.watchLastLink({kind:'grades',cid:'slow'},new AbortController()));
+    const body=gate(),data=gate();
+    globalThis.fetch=async()=>({status:200,body:{getReader:()=>({
+      async read(){body.resolve();await data.wait;return {done:true};},cancel(){}
+    })}});
+    const reading=e.request(path);
+    await body.wait;
+    assert.deepEqual([...timers].map(t=>t.ms),[25000],'Only the usual timeout applies once headers arrive');
+    data.resolve();await reading;
+    assert.equal(e.controllers.size,0);
+    assert.equal(timers.size,0);
+  }finally{
+    Object.assign(globalThis,saved);
+    if(!saved.document)delete globalThis.document;
+  }
+  console.log('Only one isolated, unanswered link read retries early. Pauses, hidden tabs and streaming replies are protected.');
+}
+
 async function renewedCoursePriority(){
   const {e}=fixture(),next=gate(),calendar=gate();
   const ancient=current-500*86400;
@@ -1082,6 +1147,7 @@ async function upgrade(){
   await displayPriority();
   await progressive();
   await lastCourseProgress();
+  await stalledLink();
   await renewedCoursePriority();
   await foregroundDuringBulk();
   await clickWhileAttachmentsLoad();

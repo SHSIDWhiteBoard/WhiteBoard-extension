@@ -117,6 +117,28 @@ globalThis.WBCrawler = class {
     this.settings={};this.cache.clear();this.notificationBaseline=null;this.resetContentVersion();
     this.previews?.clear();this.readyCourses?.clear();this.pendingCourses?.clear();this.detailRequests?.clear();this.focus={};
   }
+  watchLastLink(info,controller){
+    const progress=this.linkProgress;
+    if(!progress?.quickRetry||!progress.remaining.has(info.cid)||
+       !['inventory','changes','bulk','folder_links','attachments','details'].includes(info.kind))return;
+    // If one unanswered GET is holding up an otherwise responsive refresh,
+    // use its first normal retry early. Never race the original request,
+    // interrupt a streaming body or multiply retries on a slow connection.
+    const check=()=>{
+      if(controller.signal.aborted||this.cancelled||this.linkProgress!==progress||
+         !progress.quickRetry||!progress.remaining.has(info.cid))return;
+      if(progress.remaining.size>1||this.queue.active>1||this.queue.waiting.length||
+         this.queue.limit<6||this.queue.pauseUntil>Date.now()||document.hidden){
+        timer=setTimeout(check,1000);
+        return;
+      }
+      progress.quickRetry=false;
+      this.queue.metrics.stalled_link_retry=true;
+      controller.abort();
+    };
+    let timer=setTimeout(check,6000);
+    return ()=>clearTimeout(timer);
+  }
   async request(path,{json=true,cache=true,method='GET',headers={},metadata=false,textFile=false,kind}={}){
     const url=new URL(path,this.origin);
     if(url.origin!==this.origin||url.protocol!=='https:'||url.username||url.password)throw Error('Blocked a request outside the school origin.');
@@ -134,7 +156,10 @@ globalThis.WBCrawler = class {
         for(const part of document.cookie.split(';')){const [name,...value]=part.trim().split('=');if(/xsrf/i.test(name))h['X-Blackboard-XSRF']=value.join('=');}
         const priority=metadata||textFile||info.kind==='grades'?'low':
           info.cid&&info.cid===this.focus.cid?'high':'auto';
-        const res=await fetch(url,{method,headers:h,priority,credentials:'same-origin',mode:'same-origin',signal:controller.signal});
+        const stopWatch=!attempt&&method==='GET'?this.watchLastLink(info,controller):null;
+        let res;
+        try{res=await fetch(url,{method,headers:h,priority,credentials:'same-origin',mode:'same-origin',signal:controller.signal});}
+        finally{stopWatch?.();}
         status=res.status;
         if(new URL(res.url||url).origin!==this.origin||/\/webapps\/login|\/auth-provider/.test(new URL(res.url||url).pathname)){
           await res.body?.cancel();const error=Error('Your Blackboard session expired. Sign in on Original Blackboard.');error.auth=true;throw error;
@@ -494,7 +519,7 @@ globalThis.WBCrawler = class {
       active.set(course.id,{...course,activity});
       this.model.courses=courses.filter(c=>active.has(c.id)).map(c=>active.get(c.id));
     };
-    const progress=this.linkProgress={total:courses.length,since:performance.now(),
+    const progress=this.linkProgress={total:courses.length,since:performance.now(),quickRetry:!full&&!retry_failed&&courses.length>1,
       remaining:new Map(courses.map(c=>[c.id,{folders:0}]))};
     let completed=0;
     const gradeTasks=[];
