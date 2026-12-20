@@ -75,7 +75,11 @@ async function dispatch(message,sender) {
   if (!message || JSON.stringify(message).length > 40 * 1024 * 1024) throw Error('Invalid message size.');
   if (message.type === 'ui' && ui(sender)) {
     if (!UI_ROUTES.has(message.path) || !message.body || typeof message.body !== 'object' || Array.isArray(message.body) || JSON.stringify(message.body).length > 1024 * 1024) throw Error('Invalid action.');
-    return chrome.tabs.sendMessage(sender.tab.id, {type:'action',path:message.path,body:message.body}, {frameId:0});
+    const action={type:'action',path:message.path,body:message.body};
+    // Use Chrome's sender URL so a late reply can only reveal its own
+    // dashboard. The hash changes as the dashboard navigates.
+    if(message.path==='/api/ready')action.frameURL=sender.url.split('#')[0];
+    return chrome.tabs.sendMessage(sender.tab.id,action,{frameId:0});
   }
   if (!school(sender)) throw Error('This action requires the school page.');
   if (message.type === 'prepare' && /^\/webapps\/login\/?$/.test(new URL(sender.url).pathname)) {

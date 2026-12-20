@@ -25,7 +25,7 @@
   function prepareFrame(){
     if(frame||!root||!supported())return;
     frame=document.createElement('iframe');
-    frame.src=chrome.runtime.getURL('ui/index.html');
+    frame.src=chrome.runtime.getURL('ui/index.html')+'?view='+crypto.randomUUID();
     frame.title='WhiteBoard dashboard';frame.hidden=true;
     frame.style.cssText='width:100%;height:calc(100% - 38px);border:0;background:white;display:none;';
     root.append(frame);
@@ -35,8 +35,9 @@
     if(!engine){await start(true);return;}
     if(engine.job.auth_required){location.reload();return;}
     const retry=wanted&&!automatic;
+    // A retry in dashboard mode does not need another storage round trip.
+    if(!automatic&&!retry)await remote({type:'mode-set',native:false});
     wanted=true;
-    if(!automatic)await remote({type:'mode-set',native:false});
     if(retry&&frame&&!ready){
       // If the last ready signal was lost, a click can replace the hidden
       // frame immediately. The verified account and running crawl stay put.
@@ -118,6 +119,7 @@
     if(message.type!=='action')return;
     (async()=>{
       if(message.path==='/api/ready'){
+        if(!frame?.isConnected||message.frameURL!==frame.src)return {ok:false};
         ready=true;clearTimeout(timeout);
         if(root)root.querySelector('span').textContent='WhiteBoard · browser preview';
         cover();return {ok:true};

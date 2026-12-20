@@ -80,6 +80,10 @@ async function main() {
   const ui = {...school,frameId:1,url:'chrome-extension://fixture/ui/index.html'};
   await worker.dispatch({type:'ui',path:'/api/state',body:{}},ui);
   assert.equal(forwarded.length,1);
+  const dashboardURL=ui.url+'?view=active';
+  await worker.dispatch({type:'ui',path:'/api/ready',body:{frameURL:'ignored'},frameURL:'ignored'},
+    {...ui,url:dashboardURL+'#/home'});
+  assert.equal(forwarded.at(-1).frameURL,dashboardURL,'Only the sending dashboard can announce that it is ready');
   for (const sender of [{...ui,id:'other'}, {...ui,url:origin+'/'}, {...ui,frameId:0}, {...ui,tab:{id:1,url:'https://evil.example'}}])
     await assert.rejects(worker.dispatch({type:'ui',path:'/api/state',body:{}},sender));
   await assert.rejects(worker.dispatch({type:'ui',path:'/api/arbitrary',body:{}},ui));

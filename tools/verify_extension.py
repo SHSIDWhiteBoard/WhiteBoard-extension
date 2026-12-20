@@ -805,7 +805,7 @@ def main():
             state['user']='user-a'
             # Stop a real MV3 worker after it receives a message but before it
             # replies. Exercise both the school page and the dashboard frame.
-            for interrupted in ('load','/api/ready'):
+            for interrupted in ('mode','load','lease','/api/state','/api/progress','/api/ready'):
                 ctx.close()
                 calls.clear()
                 ctx=context()
@@ -815,8 +815,11 @@ def main():
                 worker.evaluate("""target=>{
                     const original=dispatch;
                     globalThis.interrupted=false;
-                    dispatch=(message,sender)=>{
+                    dispatch=async (message,sender)=>{
                         if ((message.path || message.type)!==target) return original(message,sender);
+                        // Losing a lease reply after the worker granted it
+                        // must still result in only one crawl.
+                        if (target==='lease') await original(message,sender);
                         globalThis.interrupted=true;
                         return new Promise(resolve=>{globalThis.heldReply=resolve;});
                     };
@@ -828,8 +831,9 @@ def main():
                 while not worker.evaluate('globalThis.interrupted') and time.monotonic()<end:
                     page.wait_for_timeout(50)
                 assert worker.evaluate('globalThis.interrupted'),interrupted
-                assert not page.locator('#whiteboard-extension-root iframe').is_visible()
-                assert not page.locator('#native-submit').evaluate('(e)=>e.inert || !!e.closest("[inert]")')
+                if interrupted not in ('lease','/api/progress'):
+                    assert not page.locator('#whiteboard-extension-root iframe').is_visible()
+                    assert not page.locator('#native-submit').evaluate('(e)=>e.inert || !!e.closest("[inert]")')
                 cdp.send('ServiceWorker.stopAllWorkers')
                 ui=page.frame_locator('#whiteboard-extension-root iframe')
                 ui.locator('#shell').wait_for(timeout=30000)
@@ -879,8 +883,15 @@ def main():
                 const original=dispatch;
                 globalThis.disconnectedPath='/api/ready';
                 dispatch=async (message,sender)=>{
-                    if (message.path===disconnectedPath)
+                    if (message.path===disconnectedPath) {
+                        if (message.path==='/api/ready')
+                            globalThis.deliverLate=()=>original(message,sender);
                         throw Error('The message port closed before a response was received.');
+                    }
+                    if (message.path==='/api/ready') {
+                        await deliverLate();
+                        await new Promise(resolve=>{globalThis.allowReady=resolve;});
+                    }
                     return original(message,sender);
                 };
             }""")
@@ -892,6 +903,15 @@ def main():
             assert not page.locator('#native-submit').evaluate('(e)=>e.inert || !!e.closest("[inert]")')
             worker.evaluate("disconnectedPath='/api/progress'")
             page.locator('#whiteboard-extension-root > div > button').click()
+            # A delayed ready message from the removed frame must not
+            # cover Blackboard with a replacement that is still starting.
+            end=time.monotonic()+10
+            while not worker.evaluate("!!globalThis.allowReady") and time.monotonic()<end:
+                page.wait_for_timeout(50)
+            assert worker.evaluate("!!globalThis.allowReady")
+            assert not page.locator('#whiteboard-extension-root iframe').is_visible()
+            assert not page.locator('#native-submit').evaluate('(e)=>e.inert || !!e.closest("[inert]")')
+            worker.evaluate('allowReady()')
             ui.locator('#shell').wait_for()
             ui.locator('#page-body .banner').filter(has_text='could not reconnect').wait_for()
             assert frame().evaluate('!loading && !busy')
