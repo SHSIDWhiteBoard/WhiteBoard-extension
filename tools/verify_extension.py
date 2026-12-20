@@ -801,9 +801,43 @@ def main():
             assert sum(path.endswith('/_10_1/contents/_a_1') for path,_,_ in calls)==1
             state['click_probe']=False
             print('Selecting an assignment loads instructions and embedded links before the attachment list returns.',flush=True)
-            ctx.close();state['user']='user-a';calls.clear();ctx=context();page=ctx.pages[0];page.goto(ORIGIN+'/webapps/portal/execute/tabs/tabAction')
-            ui=page.frame_locator('#whiteboard-extension-root iframe');ui.locator('#shell').wait_for();finished()
-            assert not any(path.endswith('/attachments') for path,_,_ in calls),calls
+            state['user']='user-a'
+            # Stop a real MV3 worker after it receives a message but before it
+            # replies. Exercise both the school page and the dashboard frame.
+            for interrupted in ('load','/api/ready'):
+                ctx.close()
+                calls.clear()
+                ctx=context()
+                page=ctx.pages[0]
+                page.on('pageerror',lambda e:errors.append(str(e)))
+                worker=ctx.service_workers[0]
+                worker.evaluate("""target=>{
+                    const original=dispatch;
+                    globalThis.interrupted=false;
+                    dispatch=(message,sender)=>{
+                        if ((message.path || message.type)!==target) return original(message,sender);
+                        globalThis.interrupted=true;
+                        return new Promise(resolve=>{globalThis.heldReply=resolve;});
+                    };
+                }""",interrupted)
+                cdp=ctx.new_cdp_session(page)
+                cdp.send('ServiceWorker.enable')
+                page.goto(ORIGIN+'/webapps/portal/execute/tabs/tabAction',wait_until='domcontentloaded')
+                end=time.monotonic()+30
+                while not worker.evaluate('globalThis.interrupted') and time.monotonic()<end:
+                    page.wait_for_timeout(50)
+                assert worker.evaluate('globalThis.interrupted'),interrupted
+                assert not page.locator('#whiteboard-extension-root iframe').is_visible()
+                assert not page.locator('#native-submit').evaluate('(e)=>e.inert || !!e.closest("[inert]")')
+                cdp.send('ServiceWorker.stopAllWorkers')
+                ui=page.frame_locator('#whiteboard-extension-root iframe')
+                ui.locator('#shell').wait_for(timeout=30000)
+                finished()
+                assert page.locator('#whiteboard-extension-root iframe').count()==1
+                assert frame().evaluate('state.courses.length===2 && !jobError && !state.auth_required')
+                assert sum(path.endswith('/memberships') for path,_,_ in calls)==1,calls
+                assert not any(path.endswith('/attachments') for path,_,_ in calls),calls
+                print('Automatic startup recovery after a dropped',interrupted,'reply reused saved links and a single refresh.',flush=True)
             # Keep the input alive while the scheduled refresh renders new links.
             ui.locator('nav [data-go="/contents"]').click()
             ui.locator('#contents-search').fill('supplement')

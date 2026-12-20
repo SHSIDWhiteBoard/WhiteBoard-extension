@@ -2,7 +2,7 @@
 (()=>{
   if(window.top!==window||location.origin!==WB_CONFIG.origin)return;
   let root,frame,ready=false,timeout,delayed=false,shown=false,wanted=false,engine,originalOverflow,changed=[];
-  const remote=async message=>{const result=await chrome.runtime.sendMessage(message);if(!result?.ok)throw Error(result?.error||'The extension was reloaded. Reload this Blackboard tab.');return result.value;};
+  const remote=WBMessaging.send;
   function supported(){
     const p=location.pathname;
     if(/login|logout|assessment|assignment|discussion|attempt|grade|bbcswebdav|\/learn\/api\//i.test(p))return false;

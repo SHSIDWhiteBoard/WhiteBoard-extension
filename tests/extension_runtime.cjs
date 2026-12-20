@@ -4,10 +4,60 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const {webcrypto} = require('node:crypto');
 const origin = 'https://school.example';
-const files = ['config','core','refresh-queue','crawler','content','background','adapter','extension-ui'];
+const files = ['config','messaging','core','refresh-queue','crawler','content','background','adapter','extension-ui'];
 for (const name of files) new vm.Script(fs.readFileSync(`extension/${name}.js`, 'utf8'));
 
+async function reconnect() {
+  const channel='A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received';
+  const runtime={},delays=[];
+  const context=vm.createContext({chrome:{runtime},setTimeout(fn,ms){delays.push(ms);queueMicrotask(fn);}});
+  vm.runInContext(fs.readFileSync('extension/messaging.js','utf8'),context);
+  const {send}=context.WBMessaging;
+  const ui=path=>({type:'ui',path,body:{}});
+  for(const [message,value] of [
+    [{type:'mode'},false],[{type:'load',user:'test'},null],[{type:'lease',user:'test'},{acquired:true}],
+    [ui('/api/state'),{has_snapshot:true}],[ui('/api/ready'),{ok:true}],[ui('/api/progress'),{busy:true}],
+  ]){
+    let calls=0;
+    delays.length=0;
+    runtime.sendMessage=async request=>{
+      assert.equal(request,message);
+      if(++calls===1)throw Error(channel);
+      if(calls===2)return {ok:false,error:'Could not establish connection. Receiving end does not exist.'};
+      if(calls===3)return undefined;
+      return {ok:true,value};
+    };
+    assert.equal(await send(message),value);
+    assert.deepEqual(delays,[100,300,900]);
+    assert.equal(calls,4);
+  }
+  let calls=0;
+  runtime.sendMessage=async()=>{calls++;throw Error('The message port closed before a response was received.');};
+  await assert.rejects(send({type:'load'}),/Refresh this Blackboard tab/);
+  assert.equal(calls,4,'Persistent connection loss must stop retrying');
+  for(const message of [{type:'open'},{type:'dashboard'},{type:'save'},{type:'clear'},{type:'release'},
+    ui('/api/refresh'),ui('/api/assignments'),ui('/api/settings'),ui('/api/open'),ui('/api/download'),ui('/api/storage/clear')]){
+    calls=0;
+    await assert.rejects(send(message),/Check the result/);
+    assert.equal(calls,1,'Never repeat a user action after losing its reply');
+  }
+  calls=0;
+  runtime.sendMessage=async()=>{calls++;return {ok:true,value:{__wbError:true,error:'Sign in on Blackboard first.'}};};
+  await assert.rejects(send(ui('/api/state')),/Sign in on Blackboard first/);
+  assert.equal(calls,1);
+  calls=0;
+  runtime.sendMessage=async()=>{calls++;return {ok:false,error:'Invalid action.'};};
+  await assert.rejects(send(ui('/api/ready')),/Invalid action/);
+  assert.equal(calls,1);
+  calls=0;
+  runtime.sendMessage=async()=>{calls++;throw Error('Extension context invalidated.');};
+  await assert.rejects(send({type:'mode'}),/Refresh this Blackboard tab/);
+  assert.equal(calls,1);
+  console.log('Closed message channels reconnect on startup, stop after bounded retries and never replay user actions.');
+}
+
 async function main() {
+  await reconnect();
   const stored = {}, opened = [], forwarded = [], focused = [], tabEvents = {};
   const chrome = {
     runtime: {id:'fixture', getURL:path=>`chrome-extension://fixture/${path}`, onMessage:{addListener(){}}},

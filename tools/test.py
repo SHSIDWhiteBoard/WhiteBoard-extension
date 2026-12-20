@@ -21,6 +21,10 @@ def main():
     assert manifest['manifest_version'] == 3
     assert manifest['permissions'] == ['storage']
     assert manifest['host_permissions'] == ['https://shs.blackboardchina.cn/*']
+    scripts = manifest['content_scripts'][0]['js']
+    assert scripts.index('messaging.js') < scripts.index('content.js')
+    dashboard = (output / 'ui/index.html').read_text(encoding='utf8')
+    assert dashboard.index('src="../messaging.js"') < dashboard.index('src="adapter.js"')
     for path in sorted((ROOT / 'extension').glob('*.js')):
         subprocess.run(['node', '--check', str(path)], cwd=ROOT, check=True)
     subprocess.run(['node', '--check', str(output / 'ui/app.js')], cwd=ROOT, check=True)

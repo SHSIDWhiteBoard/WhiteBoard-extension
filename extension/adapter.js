@@ -7,10 +7,7 @@ window.chrome.webview={
     let request;
     try {
       request=JSON.parse(raw);
-      const response=await chrome.runtime.sendMessage({type:'ui',path:request.path,body:request.body || {}});
-      if(!response?.ok)throw Error(response?.error || 'The Blackboard tab disconnected. Reload the page.');
-      const result=response.value;
-      if(result?.__wbError)throw Error(result.error);
+      const result=await WBMessaging.send({type:'ui',path:request.path,body:request.body || {}});
       listeners.forEach(fn=>fn({data:{id:request.id,body:result}}));
     } catch(error){listeners.forEach(fn=>fn({data:{id:request?.id,error:error.message}}));}
   }

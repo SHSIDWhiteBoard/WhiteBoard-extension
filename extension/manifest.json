@@ -11,7 +11,7 @@
   "icons": {"128": "ui/logo.png"},
   "content_scripts": [{
     "matches": ["https://shs.blackboardchina.cn/*"],
-    "js": ["config.js", "core.js", "refresh-queue.js", "crawler.js", "content.js"],
+    "js": ["config.js", "messaging.js", "core.js", "refresh-queue.js", "crawler.js", "content.js"],
     "run_at": "document_start",
     "all_frames": false
   }],
