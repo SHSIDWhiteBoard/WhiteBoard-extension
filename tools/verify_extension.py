@@ -695,8 +695,7 @@ def main():
             print('Home notifications: first-load silence, additions, edits, confirmed removals, strict filters, links and reload baseline passed.',flush=True)
             print('Changed content, failed-scope retention and two-check removal passed.',flush=True)
             ui.locator('nav [data-go="/assignments"]').click()
-            ui.locator('[data-folder="submitted"]').wait_for()
-            if not ui.get_by_role('table',name='Completed',exact=True).is_visible():ui.locator('[data-folder="submitted"]').click()
+            ui.locator('[data-folder="submitted"][aria-expanded="true"]').wait_for()
             ui.locator('.assignment-name').filter(has_text='Essay').first.click()
             ui.locator('.assignment-back').wait_for()
             assert 'Explain your reasoning.' in ui.locator('#page-body').inner_text()
@@ -786,7 +785,9 @@ def main():
                 && state.assignments.some(a=>a.id==='deadline' && !a.details_available)""")
             assert held_attachments
             ui.locator('nav [data-go="/assignments"]').click()
-            if not ui.get_by_role('table',name='Completed',exact=True).is_visible():ui.locator('[data-folder="submitted"]').click()
+            # A missing table during a route change or an incoming grade
+            # does not mean the group is collapsed. Wait for the actual row.
+            ui.locator('[data-folder="submitted"][aria-expanded="true"]').wait_for()
             ui.locator('.assignment-name').filter(has_text='Essay').first.click()
             ui.locator('.assignment-description').filter(has_text='Selected instructions').wait_for()
             assert frame().evaluate("""()=>!state.job.links_checked && ['/clicked.pdf','/extra-clicked.pdf'].every(path=>
