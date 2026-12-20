@@ -866,6 +866,42 @@ def main():
             frame().evaluate('render()')
             assert ui.locator('#refresh-measurements').evaluate('panel=>panel.open')
             assert '2 items checked through folder listings' in ui.locator('#refresh-measurements').inner_text()
+            # A longer interruption must leave one of the two interfaces
+            # usable. Manual frame recovery reuses the existing account.
+            ctx.close()
+            calls.clear()
+            ctx=context()
+            page=ctx.pages[0]
+            page.on('pageerror',lambda e:errors.append(str(e)))
+            worker=ctx.service_workers[0]
+            worker.evaluate("""()=>{
+                const original=dispatch;
+                globalThis.disconnectedPath='/api/ready';
+                dispatch=async (message,sender)=>{
+                    if (message.path===disconnectedPath)
+                        throw Error('The message port closed before a response was received.');
+                    return original(message,sender);
+                };
+            }""")
+            page.goto(ORIGIN+'/webapps/portal/execute/tabs/tabAction')
+            ui=page.frame_locator('#whiteboard-extension-root iframe')
+            ui.locator('#shell').wait_for(state='attached')
+            ui.locator('#page-body .banner').filter(has_text='could not reconnect').wait_for(state='attached')
+            assert not page.locator('#whiteboard-extension-root iframe').is_visible()
+            assert not page.locator('#native-submit').evaluate('(e)=>e.inert || !!e.closest("[inert]")')
+            worker.evaluate("disconnectedPath='/api/progress'")
+            page.locator('#whiteboard-extension-root > div > button').click()
+            ui.locator('#shell').wait_for()
+            ui.locator('#page-body .banner').filter(has_text='could not reconnect').wait_for()
+            assert frame().evaluate('!loading && !busy')
+            assert frame().evaluate('state.has_snapshot && state.courses.length===2 && !state.auth_required')
+            assert not ui.locator('#extension-retry').count()
+            assert sum(path.endswith('/memberships') for path,_,_ in calls)==1,calls
+            worker.evaluate("disconnectedPath=''")
+            ui.locator('#refresh').click()
+            finished()
+            assert frame().evaluate('!jobError && state.content_nodes.length>0')
+            print('A longer interruption leaves native controls or the verified dashboard available for a manual retry.',flush=True)
             state['user']=None;page.reload();page.locator('#whiteboard-extension-root').wait_for()
             page.wait_for_function("()=>document.querySelector('#whiteboard-extension-root').textContent.includes('Sign in')")
             assert page.locator('#native-submit').is_visible();assert page.locator('#whiteboard-extension-root iframe').count()==0

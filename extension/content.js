@@ -1,7 +1,7 @@
 /* Mount on browsing routes only. Never remove the real Blackboard document. */
 (()=>{
   if(window.top!==window||location.origin!==WB_CONFIG.origin)return;
-  let root,frame,ready=false,timeout,delayed=false,shown=false,wanted=false,engine,originalOverflow,changed=[];
+  let root,frame,ready=false,timeout,shown=false,wanted=false,engine,originalOverflow,changed=[];
   const remote=WBMessaging.send;
   function supported(){
     const p=location.pathname;
@@ -34,10 +34,13 @@
     if(!supported()){await remote({type:'dashboard'});return;}
     if(!engine){await start(true);return;}
     if(engine.job.auth_required){location.reload();return;}
+    const retry=wanted&&!automatic;
     wanted=true;
     if(!automatic)await remote({type:'mode-set',native:false});
-    if(delayed&&frame&&!ready){
-      delayed=false;frame.remove();frame=null;
+    if(retry&&frame&&!ready){
+      // If the last ready signal was lost, a click can replace the hidden
+      // frame immediately. The verified account and running crawl stay put.
+      frame.remove();frame=null;
       root.querySelector('span').textContent='WhiteBoard · browser preview';
     }
     prepareFrame();
@@ -47,7 +50,6 @@
         if(ready||!wanted)return;
         // The original page is still usable. Keep a late frame and the
         // account's active refresh alive instead of discarding both.
-        delayed=true;
         root.querySelector('span').textContent='WhiteBoard is still starting. Original Blackboard is available.';
         root.querySelector('button').textContent='Retry WhiteBoard';
       },20000);
@@ -116,7 +118,7 @@
     if(message.type!=='action')return;
     (async()=>{
       if(message.path==='/api/ready'){
-        ready=true;delayed=false;clearTimeout(timeout);
+        ready=true;clearTimeout(timeout);
         if(root)root.querySelector('span').textContent='WhiteBoard · browser preview';
         cover();return {ok:true};
       }

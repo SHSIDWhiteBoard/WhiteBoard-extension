@@ -100,14 +100,27 @@ paintPage=function(){
   }
 };
 async function extensionStart(){
-  await boot();
+  try{await boot();}
+  catch(error){
+    state={has_snapshot:false};
+    showError(error);
+  }
   await api('/api/ready',{});
   dashboardReady=true;
   trackDisplay();
-  const job=await api('/api/progress');
-  if(job.busy){beginLoading('refresh',job.message);pollJob();}
-  else if(!state.auth_required&&(state.job?.revision!==job.revision||state.job?.busy)){
+  if(needsLogin())return;
+  // The initial snapshot can already identify a running refresh. Join it
+  // directly so the first progress read also gets pollJob's recovery path.
+  const job=state.job?.busy ? state.job : await api('/api/progress');
+  if(job.busy){beginLoading('refresh',job.message);await pollJob();}
+  else if(state.job?.revision!==job.revision||state.job?.busy){
     await loadState();render();
   }
 }
-extensionStart().catch(error=>{jobError=error.message;state={has_snapshot:false};render();api('/api/ready',{}).catch(()=>{});});
+extensionStart().catch(error=>{
+  // Losing a progress reply does not invalidate the account that supplied
+  // the dashboard. Leave its verified links usable with a connection warning.
+  loading=null;
+  busy=false;
+  showError(error);
+});
