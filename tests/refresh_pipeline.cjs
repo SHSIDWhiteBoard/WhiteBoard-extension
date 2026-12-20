@@ -687,6 +687,63 @@ async function overlappedListings(){
   console.log('Large courses overlap pagination, bodies and attachments while cancellation drains all reads.');
 }
 
+async function independentFolders(){
+  for(const mode of ['finish','cancel','session']){
+    const {e,log}=fixture(),slow=gate(),path=[],held=gate();
+    const folder=id=>({...content(id,'folder'),hasChildren:true,body:''});
+    e.firstList=async()=>({complete:true,items:[{id:'math',name:'Math'}]});
+    e.courseGrades=async()=>[];
+    e.checkSizes=async()=>{};
+    let active=0,peak=0;
+    e.request=async url=>{
+      const p=new URL(url,origin).pathname;
+      if(p.includes('/calendars/')||p.endsWith('/attachments'))return json([]);
+      if(p.endsWith('/contents'))return json([folder('slow'),folder('quick')]);
+      if(!p.endsWith('/children'))throw Error(p);
+      const parent=p.split('/').at(-2);
+      path.push(parent);peak=Math.max(peak,++active);
+      try{
+        if(parent==='slow'){await slow.wait;return {status:403};}
+        if(parent==='quick')return json(Array.from({length:13},(_,i)=>folder('unit'+i)));
+        await held.wait;
+        if(mode==='session'&&parent==='unit0')throw Object.assign(Error('Expired'),{auth:true});
+        return json([{...content('read-'+parent,'document'),body:'Lesson'}]);
+      }finally{--active;}
+    };
+    await e.refresh();
+    await until(()=>active===10,'Nested folders waited for a slow sibling');
+    assert(!e.job.links_checked&&!e.model.cache.math);
+    if(mode==='cancel')await e.action('/api/cancel',{});
+    held.resolve();
+    if(mode==='finish'){
+      await until(()=>e.state().content_nodes.filter(n=>n.name.startsWith('read-')).length===13,
+        'Available descendants did not appear before the stalled sibling finished');
+      assert(!e.job.links_checked);
+    }else{
+      await until(()=>e.cancelled&&active===1,'Outstanding requests did not drain after cancellation');
+    }
+    assert(!log.includes('release'),'Released the lease with a folder still in flight');
+    slow.resolve();await e.running;
+    assert.equal(log.at(-1),'release');
+    assert.equal(peak,10);
+    assert.equal(active,0);
+    if(mode==='finish'){
+      assert.equal(e.job.error,'');
+      assert(e.job.links_checked);
+      const saved=e.model.cache.math;
+      assert.equal(Object.keys(saved.records).length,28);
+      assert.deepEqual(saved.failures.map(f=>f.item_id),['slow']);
+      assert.equal(saved.records['read-unit0'].nodes[0].parent_id,'math:unit0');
+      assert.equal(path.length,16,'One recursive denial and one direct denial, all other folders once');
+    }else{
+      assert(!e.job.links_checked&&!e.model.cache.math);
+      assert.equal(!!e.job.auth_required,mode==='session');
+      assert(!e.state().content_nodes.length);
+    }
+  }
+  console.log('Nested folders progress past a slow sibling, retain denials and drain safely on cancel or session expiry.');
+}
+
 async function deniedFolders(){
   const {e}=fixture(),course={id:'math'};
   const row={...content('chapter','folder'),hasChildren:true};
@@ -988,6 +1045,7 @@ async function upgrade(){
   await bulkFiles();
   await singleFiles();
   await overlappedListings();
+  await independentFolders();
   await deniedFolders();
   await fallback();
 })().catch(error=>{console.error(error);process.exitCode=1;});

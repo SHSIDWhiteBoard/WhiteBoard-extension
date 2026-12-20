@@ -736,36 +736,42 @@ globalThis.WBCrawler = class {
     const empty=new Set(full?[]:saved?.emptyFolders||[]),seen=new Set();
     const previouslyDenied=new Set((saved?.failures||[]).filter(f=>f.scope==='folder'&&f.status===403).map(f=>f.item_id));
     for(const p of parents)empty.delete(p);
-    while(queue.length&&seen.size<500&&inv.items.length<5000){
-      const batch=queue.splice(0,500-seen.size).filter(row=>{
-        if(seen.has(String(row.id)))return false;
-        seen.add(String(row.id));return true;
-      });
-      const results=await this.parallel(batch,async row=>{
-        const suffix='/'+encodeURIComponent(row.id)+'/children?limit=200&includeInActivityTracking=false';
-        const notify=page=>publish?.(page.map(child=>({...child,parentId:child.parentId||row.id})));
-        // On older branches of a course which rejected recursive queries,
-        // start with the direct child listing. Walk all returned folders even
-        // when their own date is old. A new child can live under an old parent.
-        const oldBranch=(useFolders||primary.status===403)&&WBCore.modified(row)<WBCore.yearAgo();
-        const descend=!full&&!oldBranch&&!previouslyDenied.has(String(row.id));
-        let result=await read(base+suffix+(descend?'&recursive=true':''),notify);
-        if(!result.complete&&descend){
-          const other=await read(base+suffix,notify);
-          if(other.complete||!result.items.length)result=other;
+    const readFolder=async row=>{
+      const suffix='/'+encodeURIComponent(row.id)+'/children?limit=200&includeInActivityTracking=false';
+      const notify=page=>publish?.(page.map(child=>({...child,parentId:child.parentId||row.id})));
+      // A new child can live under an old parent. Walk all returned folders.
+      const oldBranch=(useFolders||primary.status===403)&&WBCore.modified(row)<WBCore.yearAgo();
+      const descend=!full&&!oldBranch&&!previouslyDenied.has(String(row.id));
+      let result=await read(base+suffix+(descend?'&recursive=true':''),notify);
+      if(!result.complete&&descend){
+        const other=await read(base+suffix,notify);
+        if(other.complete||!result.items.length)result=other;
+      }
+      // A direct 403 is already a useful answer. Report the exact folder,
+      // keep its old links, and retry the public path on every visit. An
+      // explicit full refresh or retry also checks the native alternative.
+      if(!result.complete&&(full||result.status!==403)){
+        const path=`/learn/api/v1/courses/${id}/contents`+suffix;
+        const other=await this.listing(path,notify);
+        if(other.complete||!result.items.length)result={...other,path};
+      }
+      return {parent:String(row.id),children:result};
+    };
+    // Start the next level as each branch arrives. One slow sibling must
+    // not hold up a whole level of folders. Keep the same per-course cap.
+    const reading=new Map();
+    try{
+      while(queue.length||reading.size){
+        while(queue.length&&reading.size<10&&seen.size<500&&inv.items.length<5000){
+          const row=queue.shift(),key=String(row.id);
+          if(seen.has(key))continue;
+          seen.add(key);
+          reading.set(key,readFolder(row));
         }
-        // A direct 403 is already a useful answer. Report the exact folder,
-        // keep its old links, and retry the public path on every visit. An
-        // explicit full refresh or retry also checks the native alternative.
-        if(!result.complete&&(full||result.status!==403)){
-          const path=`/learn/api/v1/courses/${id}/contents`+suffix;
-          const other=await this.listing(path,notify);
-          if(other.complete||!result.items.length)result={...other,path};
-        }
-        return result;
-      },10);
-      for(const [index,children] of results.entries()){
-        const parent=String(batch[index].id);
+        if(!reading.size)break;
+        const {parent,children}=await Promise.race(reading.values());
+        reading.delete(parent);
+        this.check();
         if(!children.complete){
           inv.complete=false;inv.reason=children.reason;
           inv.failures.push({item_id:parent,scope:'folder',reason:children.reason,status:children.status});
@@ -788,6 +794,11 @@ globalThis.WBCrawler = class {
         for(const p of descendants)empty.delete(p);
         queue.push(...expand(children.items,descendants,full||!children.complete||!descendants.size).filter(row=>!seen.has(String(row.id))));
       }
+    }catch(error){
+      if(error.auth)this.expire();
+      // Keep the lease until all sibling reads and their callbacks settle.
+      await this.join([...reading.values()]);
+      throw error;
     }
     if(queue.length||inv.items.length>=5000){
       inv.complete=false;inv.activity_complete=false;inv.reason='Course exceeds the crawl limit.';
