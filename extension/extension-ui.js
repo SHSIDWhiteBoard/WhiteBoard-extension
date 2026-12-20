@@ -105,14 +105,20 @@ async function extensionStart(){
     state={has_snapshot:false};
     showError(error);
   }
+  // Paint the measured progress before the startup indicator goes away.
+  const initialJob=!needsLogin()&&state.job?.busy?state.job:null;
+  if(initialJob)beginLoading('refresh',initialJob.message,initialJob);
   await api('/api/ready',{});
   dashboardReady=true;
   trackDisplay();
   if(needsLogin())return;
   // The initial snapshot can already identify a running refresh. Join it
   // directly so the first progress read also gets pollJob's recovery path.
-  const job=state.job?.busy ? state.job : await api('/api/progress');
-  if(job.busy){beginLoading('refresh',job.message);await pollJob();}
+  const job=initialJob||await api('/api/progress');
+  if(job.busy){
+    if(!initialJob)beginLoading('refresh',job.message,job);
+    await pollJob();
+  }
   else if(state.job?.revision!==job.revision||state.job?.busy){
     await loadState();render();
   }

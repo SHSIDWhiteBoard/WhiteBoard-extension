@@ -34,15 +34,20 @@
     const status=document.createElement('iframe');
     status.title='Starting WhiteBoard';
     status.tabIndex=-1;
-    status.style.cssText='display:block;border:0;width:28px;height:28px;flex:none;pointer-events:none;';
+    // The last four pixels line up with the dashboard's progress bar.
+    status.style.cssText='position:absolute;top:0;left:0;display:block;border:0;width:100%;height:42px;pointer-events:none;';
     status.src=chrome.runtime.getURL('ui/startup.html');
     root.firstElementChild.prepend(status);
-    root.querySelector('span').textContent='Starting WhiteBoard…';
+    const text=root.querySelector('span');
+    text.style.marginLeft='37px';
+    text.textContent='Starting WhiteBoard…';
   }
   function finishStatus(message=label){
     if(!root)return;
     root.firstElementChild.querySelector('iframe')?.remove();
-    root.querySelector('span').textContent=message;
+    const text=root.querySelector('span');
+    text.style.marginLeft='';
+    text.textContent=message;
   }
   function blockBody(body){
     if(blockedBody===body)return;

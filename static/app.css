@@ -407,6 +407,19 @@ input[type="password"], input[type="text"], textarea {
 .countdown { color: var(--text) !important; }
 .toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); z-index:1000; max-width:90vw; padding:14px 20px; border:1px solid #94a3b8; border-radius:12px; background:white; color:#0f172a; box-shadow:0 8px 32px #0f172a26; display:flex; gap:16px; align-items:center; }
 .sync-status { display:flex; align-items:center; gap:12px; padding:8px 20px; background:#eff6ff; font-size:13px; }
+.sync-progress {
+  position: fixed; inset: 0 0 auto; height: 4px; z-index: 20;
+  overflow: hidden; pointer-events: none; background: #dbeafe;
+}
+.sync-progress > span {
+  display: block; height: 100%; background: var(--accent); transform-origin: left;
+  transition: transform 240ms ease-out;
+}
+.sync-progress:not([aria-valuenow]) > span { width: 40%; animation: indeterminate 1.1s ease-in-out infinite; }
+@media (forced-colors: active) {
+  .sync-progress { forced-color-adjust: none; background: Canvas; }
+  .sync-progress > span { background: Highlight; }
+}
 .sync-message { flex:1; min-width:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
 .sync-status button { flex:none; }
 @media (prefers-reduced-motion: reduce) {

@@ -886,12 +886,13 @@ function onChange(event) {
   }
 }
 
-function beginLoading(kind, message) {
+function beginLoading(kind, message, job) {
   pollGen += 1;
   jobError = "";
   loading = {
     kind,
-    percent: 0.02,
+    id: job?.id,
+    percent: job?.percent ?? 0.02,
     message,
     detail: "",
     log: [],
@@ -932,6 +933,7 @@ async function pollJob() {
       if (mine !== pollGen) return;
       if (++failures >= 3) { loading = null; busy = false; showError(error); return; }
       loading = {
+        id: loading?.id,
         kind: (loading && loading.kind) || "login",
         percent: loading ? loading.percent : 0,
         message: (error && error.message) || "Could not read sign-in progress.",
@@ -1181,8 +1183,18 @@ function paintChrome() {
     if (loading) {
       // Keep Cancel focused and clickable as the final course count changes.
       if (!busySlot.querySelector('.sync-status')) busySlot.innerHTML = `<div class="sync-status">
+        <div class="sync-progress" role="progressbar" aria-label="Refreshing WhiteBoard"><span></span></div>
         <div class="sync-message"><span role="status"></span> <span class="muted">Some details are still being verified.</span></div>
         <button id="cancel-loading" class="text-btn">Cancel refresh</button></div>`;
+      const progress = busySlot.querySelector('.sync-progress');
+      if (loading.id && Number.isFinite(loading.percent)) {
+        const fraction = Math.max(0, Math.min(1, loading.percent));
+        progress.setAttribute('aria-valuenow', String(Math.round(fraction * 100)));
+        progress.firstElementChild.style.transform = `scaleX(${fraction})`;
+      } else {
+        progress.removeAttribute('aria-valuenow');
+        progress.firstElementChild.style.transform = '';
+      }
       const status = busySlot.querySelector('[role="status"]');
       if (status.textContent !== loading.message) status.textContent = loading.message;
       busySlot.querySelector('.muted').hidden = !state.partial;

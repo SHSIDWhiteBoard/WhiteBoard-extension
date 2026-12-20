@@ -79,7 +79,7 @@ async function displayPriority(){
     const file={course_id:'math',kind:'file',url:origin+'/reading.pdf',size:null};
     e.model.nodes=[file];
     e.dashboardAttached=true;
-    e.job={id:'current',links_checked:true,timings:{}};
+    e.job={id:'current',links_checked:true,timings:{},percent:.82,revision:1};
     let reads=0;
     e.request=async()=>{reads++;return {status:200,headers:{'content-length':'42','content-type':'application/pdf'}};};
     const pending=e.checkSizes();
@@ -94,7 +94,7 @@ async function displayPriority(){
 
     // Simulate expiry of the initial grace period. A slow frame should
     // still have room to start while background work makes progress.
-    e.job.timings={};
+    e.job.timings={};e.job.percent=.82;
     const held=gate(),next=gate();
     e.model.nodes=Array.from({length:15},(_,i)=>({...file,size:null,size_checked:0,url:origin+'/test'+i+'.pdf'}));
     reads=0;
@@ -109,13 +109,17 @@ async function displayPriority(){
     assert.equal(reads,1,'Size checks monopolized the connection before the dashboard appeared');
     e.job.busy=true;
     assert.match(e.localProgress().message,/file sizes in the background · 0 of 15/);
+    assert.equal(e.localProgress().percent,.82);
     await e.action('/api/links-displayed',{id:'current'});
     held.resolve();
     await until(()=>reads===11,'Size probes did not resume after display');
     assert.match(e.localProgress().message,/1 of 15/);
+    assert.equal(e.localProgress().percent,.83);
+    assert.equal(e.job.revision,1,'Small progress changes must not force new dashboard snapshots');
     next.resolve();
     await slow;
     assert.equal(reads,15);
+    assert.equal(e.localProgress().percent,.97,'Leave room for the final account save');
     e.job.timings={};
     globalThis.document.hidden=true;
     await e.waitForLinkDisplay();
@@ -157,11 +161,13 @@ async function progressive(){
   await e.refresh();
   await until(()=>requests.some(url=>url.endsWith('/dueDateCalendarItems')),'Calendar waited for the enrollment list');
   assert.equal(e.model.deadlines.length,0,'Associate dates only after memberships load');
+  assert.equal(e.localProgress().percent,.05);
   enrollment.resolve();
   await until(()=>e.model.cache.fast&&e.model.deadlines.length,'Fast links and due dates waited for another branch');
   assert(e.state().content_nodes.some(n=>n.name==='Guide.pdf'&&n.url.endsWith('/a/download')));
   assert.equal(e.state().assignments.length,1);
   assert(!e.job.links_checked);
+  assert.equal(Math.round(e.localProgress().percent*100),45,'One of two course checks');
   assert.equal(writes.length,0);
   const wait={id:e.job.id,revision:e.job.revision};
   const clicked=e.action('/api/progress',{wait});
@@ -208,6 +214,7 @@ async function progressive(){
   assert.equal(e.progressWait,null,'The last link must wake the dashboard');
   assert((await checked).links_checked);
   assert(e.job.busy);
+  assert.equal(e.localProgress().percent,.82);
   assert(e.state().assignments[0].attachments.some(a=>a.url.endsWith('/b/download')));
   assert(!e.dashboard(beforeCalendar).calendar[0].cached_details,'A new calendar snapshot must supply its own details');
   assert.equal(requests.filter(p=>p.endsWith('/contents/essay')).length,1,'A click and crawl share one detail request');
@@ -215,6 +222,7 @@ async function progressive(){
   assert(e.job.timings.file_links>=e.job.timings.first_file);
   sizes.resolve();grades.resolve();await e.running;
   assert.equal(e.job.error,'');
+  assert.equal(e.job.percent,1);
   assert(e.model.files_indexed);
   assert(writes.length<=2);
   assert.equal(log.at(-1),'release');

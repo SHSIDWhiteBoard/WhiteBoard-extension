@@ -5,17 +5,28 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'">
   <title>Starting WhiteBoard</title>
   <style>
-    body { margin: 0; display: grid; place-items: center; height: 100vh; overflow: hidden; }
+    body { margin: 0 0 0 12px; display: grid; place-items: center; width: 28px; height: 38px; overflow: hidden; }
     img { border-radius: 5px; }
     body::after {
       content: ""; position: absolute; width: 22px; height: 22px;
       border: 2px solid #475569; border-top-color: #93c5fd; border-radius: 50%;
     }
+    [role="progressbar"] { position: absolute; inset: auto 0 0; height: 4px; overflow: hidden; background: #dbeafe; }
+    [role="progressbar"]::before { content: ""; display: block; height: 100%; width: 40%; background: #2563eb; }
+    @media (forced-colors: active) {
+      [role="progressbar"] { forced-color-adjust: none; background: Canvas; }
+      [role="progressbar"]::before { background: Highlight; }
+    }
     @media (prefers-reduced-motion: no-preference) {
       body::after { animation: spin 1s linear infinite; }
       @keyframes spin { to { transform: rotate(360deg); } }
+      [role="progressbar"]::before { animation: sweep 1.1s ease-in-out infinite; }
+      @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
     }
   </style>
 </head>
-<body><img alt="" src="logo.png" width="16" height="16"></body>
+<body>
+  <img alt="" src="logo.png" width="16" height="16">
+  <div role="progressbar" aria-label="Starting WhiteBoard"></div>
+</body>
 </html>

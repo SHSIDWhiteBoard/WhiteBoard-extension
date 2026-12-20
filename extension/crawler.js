@@ -617,6 +617,7 @@ globalThis.WBCrawler = class {
     }
     if(Object.keys(this.model.grade_errors||{}).length)this.model.errors.grades='Some course grades could not be verified; available and saved grades are shown. Use Retry failed courses to try again.';
     this.check();this.model.files_indexed=true;
+    this.stage('saving','Saving the refreshed dashboard…',.99);
     if(!retry_failed)this.model.fetched_at=Date.now()/1000;
     await this.save();this.stage('complete',Object.values(this.model.cache).some(c=>!c.complete)||Object.keys(this.model.grade_errors||{}).length?'Refresh finished; some courses need attention.':'Refresh complete.',1);
   }
@@ -691,7 +692,11 @@ globalThis.WBCrawler = class {
         target.size=node.size;target.size_checked=Date.now();
         if(node.size!=null)this.contentChanged(target.course_id);
       }
-      if(++sizes.done%128===0)this.job.revision++;
+      // The dashboard polls progress separately from the content snapshot.
+      // Move the bar with each finished URL without rebuilding the file list.
+      sizes.done++;
+      this.job.percent=.82+.15*sizes.done/sizes.total;
+      if(sizes.done%128===0)this.job.revision++;
       if(sizes.done%512===0)this.scheduleCheckpoint();
     };
     // When a busy browser missed the display window, let a single probe

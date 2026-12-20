@@ -231,6 +231,10 @@ and description of a folder or a file. WhiteBoard checks these fields before
 reporting that it has finished checking links. Grades, text comparisons and
 file sizes can finish in the background.
 
+A thin bar below the toolbar appears when WhiteBoard opens or you start a
+refresh. It moves across the page during startup, then fills as WhiteBoard
+checks courses and file sizes. It disappears when the refresh ends.
+
 When one course remains, the status bar shows the number of folders or
 items checked and how long that last check has been running. It names the
 course once it appears on the dashboard. You can open available links

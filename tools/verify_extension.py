@@ -55,14 +55,19 @@ def main():
         held_script=[]
         held_inventory=[]
         held_attachments=[]
+        held_sizes=[]
         state['hold_first_identity']=True
         state['hold_portal_script']=True
+        state['hold_sizes']=True
         def fixture(route):
             request=route.request;url=urlsplit(request.url);query=parse_qs(url.query);path=url.path
             calls.append((path,query,request.method))
             if path.startswith('/learn/api/') or 'myGrades' in path:
                 assert 'session=fixture' in request.all_headers().get('cookie',''), 'School cookie missing'
             status=200;data=None
+            if state.get('hold_sizes') and request.method=='HEAD' and path in ('/bbcswebdav/handout.pdf','/rubric.pdf'):
+                held_sizes.append(route)
+                return
             if path.endswith('/contents') and state.pop('hold_inventory',False):
                 held_inventory.append(route)
                 return
@@ -194,6 +199,17 @@ def main():
             # renderer behind DOMContentLoaded. Never reveal account data here.
             page.locator(STARTUP).wait_for()
             page.frame_locator(STARTUP).locator('img').wait_for()
+            startup_bar=page.frame_locator(STARTUP).get_by_role('progressbar',name='Starting WhiteBoard')
+            startup_bar.wait_for()
+            assert startup_bar.get_attribute('aria-valuenow') is None
+            bar_bounds=startup_bar.bounding_box()
+            assert bar_bounds=={'x':0,'y':38,'width':page.viewport_size['width'],'height':4},bar_bounds
+            page.emulate_media(reduced_motion='reduce',forced_colors='active')
+            assert startup_bar.evaluate("""bar=>{
+                const fill=getComputedStyle(bar,'::before');
+                return fill.animationName==='none' && fill.backgroundColor!==getComputedStyle(bar).backgroundColor;
+            }""")
+            page.emulate_media(reduced_motion='no-preference',forced_colors='none')
             assert page.evaluate("document.readyState==='loading'") and held_script
             dashboard=page.locator(DASHBOARD)
             dashboard.wait_for(state='attached',timeout=45000)
@@ -228,7 +244,28 @@ def main():
                     if frame().evaluate("!!(state?.job?.id && state.files_indexed && !loading && !state.job.busy)"):return
                     page.wait_for_timeout(100)
                 raise AssertionError(frame().evaluate('({loading,jobError,job:state?.job,indexed:state?.files_indexed})'))
+            # Hold the final two size checks. The progress bar stays above
+            # both panes and advances without needing another state snapshot.
+            progress=ui.get_by_role('progressbar',name='Refreshing WhiteBoard')
+            progress.wait_for()
+            frame().wait_for_function("()=>loading?.message.includes('file sizes in the background')")
+            deadline=time.monotonic()+10
+            while len(held_sizes)<2 and time.monotonic()<deadline:page.wait_for_timeout(50)
+            assert len(held_sizes)==2
+            assert progress.bounding_box()==bar_bounds
+            assert progress.evaluate("bar=>getComputedStyle(bar).pointerEvents==='none'")
+            prior=int(progress.get_attribute('aria-valuenow'))
+            assert 82<=prior<97
+            state['hold_sizes']=False
+            def finish_size():
+                held_sizes.pop().fulfill(status=200,headers={'Content-Length':'1024','Content-Type':'application/pdf'})
+            finish_size()
+            frame().wait_for_function("old=>Number(document.querySelector('.sync-progress')?.getAttribute('aria-valuenow'))>old",arg=prior)
+            assert int(progress.get_attribute('aria-valuenow'))<100
+            finish_size()
             finished()
+            assert not progress.count()
+            print('Startup and refresh progress span the viewport and advance through file sizes before disappearing.',flush=True)
             redraw_portal()
             assert dashboard.is_visible() and dashboard.get_attribute('src')==view
             assert page.evaluate('document.body.inert')
@@ -602,6 +639,19 @@ def main():
             assert peer_job['busy'] and 'Another Blackboard tab' in peer_job['message'],peer_job
             page.bring_to_front()
             ui.locator('.sync-status').filter(has_text='Checked 2 of 3 courses.').wait_for()
+            assert progress.bounding_box()==bar_bounds
+            assert progress.get_attribute('aria-valuenow')=='57'
+            page.set_viewport_size({'width':585,'height':600})
+            page.emulate_media(reduced_motion='reduce',forced_colors='active')
+            assert progress.bounding_box()=={**bar_bounds,'width':585}
+            assert progress.evaluate("""bar=>{
+                const fill=bar.firstElementChild, style=getComputedStyle(fill);
+                return style.transitionDuration==='0s' && style.backgroundColor!==getComputedStyle(bar).backgroundColor
+                    && Math.abs(fill.getBoundingClientRect().width - 585 * loading.percent)<1;
+            }""")
+            page.emulate_media(reduced_motion='no-preference',forced_colors='none')
+            page.set_viewport_size(original_viewport)
+            bar=progress.element_handle()
             cancel=ui.locator('#cancel-loading').element_handle()
             # Chrome can suspend either background renderer. Let both tabs
             # process the request and reply, then inspect the peer's own UI.
@@ -614,12 +664,15 @@ def main():
                 if 'Another tab: Checked 2 of 3 courses.' in status:break
                 page.wait_for_timeout(200)
             assert 'Another tab: Checked 2 of 3 courses.' in status,status
+            assert peer_frame.evaluate("document.querySelector('.sync-progress')?.getAttribute('aria-valuenow')")=='57'
+            assert bar.evaluate("el=>el===document.querySelector('.sync-progress')")
             assert cancel.evaluate("button=>button===document.querySelector('#cancel-loading')")
             paused_at=time.monotonic()
             held_inventory.pop().fulfill(status=429,headers={'Retry-After':'3'},content_type='application/json',body='{}')
             finished()
             assert time.monotonic()-paused_at>=2.9
             assert frame().evaluate('state.job.metrics.classes.inventory.retries>=1')
+            assert not progress.count()
             peer.close()
             state['throttle']=True
             frame().evaluate('refreshNow(true)')
@@ -629,6 +682,7 @@ def main():
                 if not frame().evaluate("api('/api/progress').then(j=>j.busy)"):break
                 page.wait_for_timeout(100)
             assert frame().evaluate("api('/api/session').then(s=>!s.auth_required)")
+            progress.wait_for(state='detached')
             frame().evaluate("api('/api/settings',{list_page_size:20})")
             frame().evaluate('refreshNow()');finished()
             print('Cross-tab refresh ownership, Retry-After pause and cancel/resume passed.',flush=True)
@@ -1003,6 +1057,7 @@ def main():
             ui.locator('#shell').wait_for()
             ui.locator('#page-body .banner').filter(has_text='could not reconnect').wait_for()
             assert frame().evaluate('!loading && !busy')
+            assert not ui.locator('.sync-progress').count()
             assert frame().evaluate('state.has_snapshot && state.courses.length===2 && !state.auth_required')
             assert not ui.locator('#extension-retry').count()
             assert sum(path.endswith('/memberships') for path,_,_ in calls)==1,calls
