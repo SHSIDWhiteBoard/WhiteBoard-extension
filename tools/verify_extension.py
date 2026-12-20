@@ -796,9 +796,10 @@ def main():
             page.bring_to_front()
             worker=ctx.service_workers[0]
             source_tab=frame().evaluate('()=>chrome.tabs.getCurrent()')
-            with ctx.expect_page() as sentinel_page:
-                sentinel=worker.evaluate("()=>chrome.tabs.create({url:'about:blank',active:false})")
-            sentinel_page.value.wait_for_load_state()
+            # Only the tab's position matters. Chrome can defer starting
+            # a background about:blank renderer until the tab is activated.
+            sentinel=worker.evaluate("id=>chrome.tabs.create({windowId:id,url:'about:blank',active:false})",source_tab['windowId'])
+            assert not sentinel['active'] and sentinel['index']>source_tab['index']
             def wait_active(tab_id):
                 deadline=time.monotonic()+5
                 while time.monotonic()<deadline:
