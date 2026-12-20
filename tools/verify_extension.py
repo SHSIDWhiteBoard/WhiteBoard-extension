@@ -398,7 +398,11 @@ def main():
                     render();
                     const after=document.querySelector('[data-bar]');
                     const value=after.getBoundingClientRect().width/after.parentElement.getBoundingClientRect().width*100;
-                    return Math.abs(before-value)<.1 && value>=59.9 && value<=80 && [...gradeMeters.values()][0].end===end;
+                    // Under load the 900 ms deadline can expire between
+                    // frames. A finished meter should be exactly on target.
+                    const preserved=Math.abs(before-value)<.1;
+                    const finished=performance.now()>=end && Math.abs(value-60)<.1;
+                    return (preserved || finished) && value>=59.9 && value<=80 && [...gradeMeters.values()][0].end===end;
                 }''')
             frame().wait_for_function("()=>document.querySelector('[data-bar]').style.width==='60%' && document.querySelector('[data-bar]').getAnimations().length===0")
             assert ui.locator('[data-bar]').evaluate('(e)=>e.style.width==="60%"')
