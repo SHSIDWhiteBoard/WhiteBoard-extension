@@ -200,6 +200,16 @@ def main():
             assert not any('memberships' in path or 'calendars' in path for path,_,_ in calls)
             held_script.pop().fulfill(content_type='application/javascript',body='void 0;')
             page.wait_for_load_state('domcontentloaded')
+            def redraw_portal():
+                page.evaluate("""()=>{
+                    const body=document.createElement('body');
+                    body.innerHTML='<h1>Portal ready</h1><button id="native-submit">Native submission</button>';
+                    document.body.replaceWith(body);
+                }""")
+            view=dashboard.get_attribute('src')
+            redraw_portal()
+            assert page.locator(STARTUP).is_visible() and dashboard.get_attribute('src')==view
+            assert not page.evaluate('document.body.inert')
             held_identity.pop().fulfill(status=200,content_type='application/json',body=json.dumps({
                 'id':state['user'],'userName':'demo','name':{'given':'Test','family':'Student'}}))
             ui=page.frame_locator(DASHBOARD)
@@ -215,6 +225,11 @@ def main():
                     page.wait_for_timeout(100)
                 raise AssertionError(frame().evaluate('({loading,jobError,state})'))
             finished()
+            redraw_portal()
+            assert dashboard.is_visible() and dashboard.get_attribute('src')==view
+            assert page.evaluate('document.body.inert')
+            assert sum(path.endswith('/memberships') for path,_,_ in calls)==1
+            print('Portal redraws preserve the toolbar, active dashboard and single refresh.',flush=True)
             frame().wait_for_function("() => performance.getEntriesByName('whiteboard-checked').length===1")
             assert frame().evaluate("""() => ['dashboard','files','assignments','checked'].every(name =>
                 performance.getEntriesByName('whiteboard-'+name).length === 1)""")
@@ -791,7 +806,8 @@ def main():
             page.bring_to_front()
             print('Links open beside WhiteBoard; closing returns to WhiteBoard unless the tab was moved.',flush=True)
             page.locator('#whiteboard-extension-root > div > button').click()
-            assert page.locator('#native-submit').evaluate('(e)=>!e.inert')
+            assert page.locator('#native-submit').evaluate('(e)=>!e.closest("[inert]")')
+            assert page.evaluate("document.documentElement.style.overflow!=='hidden'")
             page.locator('#whiteboard-extension-root > div > button').click();ui.locator('#shell').wait_for()
             print('Exact assignment destinations and Original Blackboard toggle passed.',flush=True)
             # A worker restart must not discard the persisted cache.

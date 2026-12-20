@@ -1,7 +1,8 @@
 /* Mount on browsing routes only. Never remove the real Blackboard document. */
 (()=>{
   if(window.top!==window||location.origin!==WB_CONFIG.origin)return;
-  let root,frame,ready=false,timeout,shown=false,wanted=false,engine,originalOverflow,changed=[];
+  let root,frame,ready=false,timeout,shown=false,wanted=false,engine,originalOverflow;
+  let blockedBody,wasInert;
   const label='WhiteBoard · browser preview';
   const remote=async message=>{
     if(!globalThis.WBMessaging)throw Error('Reload WhiteBoard at chrome://extensions, then refresh Blackboard.');
@@ -43,17 +44,25 @@
     root.firstElementChild.querySelector('iframe')?.remove();
     root.querySelector('span').textContent=message;
   }
+  function blockBody(body){
+    if(blockedBody===body)return;
+    if(blockedBody)blockedBody.inert=wasInert;
+    blockedBody=body;
+    if(body){wasInert=body.inert;body.inert=true;}
+  }
   function restore(){
     finishStatus();
     shown=false;if(frame){frame.hidden=true;frame.style.display='none';}
-    for(const [element,inert] of changed)element.inert=inert;changed=[];
-    if(originalOverflow!==undefined)document.documentElement.style.overflow=originalOverflow;
+    blockBody(null);
+    if(originalOverflow!==undefined){
+      document.documentElement.style.overflow=originalOverflow;originalOverflow=undefined;
+    }
     if(root){root.style.height='38px';root.querySelector('button').textContent='Open WhiteBoard';}
   }
   async function native(){wanted=false;engine?.cancel();restore();await remote({type:'mode-set',native:true});}
   function cover(){
     if(!frame||!ready||!wanted||!supported()||engine?.job.auth_required)return;
-    if(!shown){changed=[...document.body.children].filter(e=>e!==root).map(e=>[e,e.inert]);for(const [element]of changed)element.inert=true;}
+    blockBody(document.body);
     originalOverflow??=document.documentElement.style.overflow;document.documentElement.style.overflow='hidden';
     root.style.height='100vh';frame.hidden=false;frame.style.display='block';root.querySelector('button').textContent='Original Blackboard';shown=true;
     finishStatus();
@@ -71,15 +80,18 @@
     if(!engine){await start(true);return;}
     if(engine.job.auth_required){location.reload();return;}
     const retry=wanted&&!automatic;
+    if(!ready||!automatic)showStatus();
     // A retry in dashboard mode does not need another storage round trip.
-    if(!automatic&&!retry)await remote({type:'mode-set',native:false});
+    if(!automatic&&!retry){
+      try{await remote({type:'mode-set',native:false});}
+      catch(error){finishStatus(error.message);return;}
+    }
     wanted=true;
     if(retry&&frame&&!ready){
       // If the last ready signal was lost, a click can replace the hidden
       // frame immediately. The verified account and running crawl stay put.
       frame.remove();frame=null;
     }
-    if(!ready)showStatus();
     prepareFrame();
     if(!ready){
       clearTimeout(timeout);
@@ -98,7 +110,12 @@
     const bar=document.createElement('div');bar.style.cssText='display:flex;align-items:center;gap:9px;height:38px;padding:0 12px;';
     const text=document.createElement('span');text.setAttribute('role','status');text.textContent=label;text.style.marginRight='auto';
     const button=document.createElement('button');button.type='button';button.textContent='Open WhiteBoard';button.style.cssText='border:1px solid #64748b;background:#1e293b;color:white;border-radius:6px;padding:4px 12px;font:13px system-ui;cursor:pointer';button.addEventListener('click',()=>{(shown?native():show()).catch(error=>text.textContent=error.message);});
-    bar.append(text,button);root.append(bar);document.body.append(root);
+    // The portal may replace its body as scripts finish loading. Keep the
+    // toolbar and dashboard alive alongside it, including on frameset pages.
+    bar.append(text,button);root.append(bar);document.documentElement.append(root);
+    new MutationObserver(()=>{
+      if(shown)blockBody(document.body);
+    }).observe(document.documentElement,{childList:true});
   }
   let starting;
   async function start(force=false){
