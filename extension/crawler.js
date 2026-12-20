@@ -34,7 +34,7 @@ globalThis.WBCrawler = class {
     const days={'1w':7,'1m':30,'3m':90,'6m':180,'1y':365}[settings.inactivity];
     const upcoming=new Set(this.model.deadlines.filter(d=>d.kind==='assignment'&&d.ts>=now&&d.ts<now+30*86400).map(d=>d.course_id));
     this.courseRanks=new Map(courses.map(c=>{
-      const seen=this.model.cache[c.id]?.latest||c.activity;
+      const seen=Math.max(this.observedActivity?.get(c.id)||0,this.model.cache[c.id]?.latest||c.activity||0);
       const preferred=(filter||days)&&(!filter||active.has(c.id))&&(!days||!seen||seen>=now-days*86400);
       const rank=preferred?1:favorites.has(c.id)?2:upcoming.has(c.id)||seen>now-30*86400?3:seen&&seen<WBCore.yearAgo()?5:4;
       return [c.id,rank];
@@ -48,6 +48,9 @@ globalThis.WBCrawler = class {
     if(kind==='calendar')return -40;
     const rank=viewing?0:(this.courseRanks.get(cid)??4);
     if(kind==='grades')return 60+rank;
+    // A course can predate the material in it. Give its inventory a turn
+    // after ordinary inventories, before unrelated attachment backlogs.
+    if(rank===5&&kind==='inventory')return 22;
     // Keep new inventories moving across all courses even in a course with
     // hundreds of attachments. A course in view always takes the next slot.
     return rank*5+({changes:0,inventory:1,bulk:2,folder_links:3,attachments:6,details:8}[kind]??8);
@@ -424,7 +427,7 @@ globalThis.WBCrawler = class {
   }
   async run({full=false,retry_failed=false}={}){
     this.model.errors={};
-    this.inventories=new Map();this.excluded=new Set();
+    this.inventories=new Map();this.excluded=new Set();this.observedActivity=new Map();
     this.lastWrite=this.started;this.forceCheckpoint=false;this.detailRequests=new Map();
     this.dirtyCourses=new Set();this.commits=0;this.savedCommits=0;
     this.previews=new Map();this.readyCourses=new Map();
@@ -480,8 +483,14 @@ globalThis.WBCrawler = class {
         this.pendingCourses.add(cid);
         if(this.focus.assignment&&this.focus.cid===cid)this.trackRead(this.prioritizeAssignment());
         const publish=rows=>{
+          const latest=Math.max(0,...rows.map(WBCore.modified));
+          // Keep fresh evidence across calendar updates, even when the
+          // enrollment date or the previous snapshot made this course old.
+          if(latest>=cutoff&&latest>(this.observedActivity.get(cid)||this.model.cache[cid]?.latest||course.activity||0)){
+            this.observedActivity.set(cid,latest);
+            this.updateRanks(courses);
+          }
           if(!active.has(cid)){
-            const latest=Math.max(0,...rows.map(WBCore.modified));
             if(latest<cutoff)return;
             showCourse(course,latest);
           }
@@ -543,7 +552,7 @@ globalThis.WBCrawler = class {
       for(const cid of this.previews.keys())this.contentChanged(cid);
       for(const cid of this.readyCourses.keys())this.contentChanged(cid);
       this.readyCourses.clear();
-      this.previews.clear();this.inventories.clear();this.detailRequests.clear();this.cache.clear();
+      this.previews.clear();this.inventories.clear();this.observedActivity.clear();this.detailRequests.clear();this.cache.clear();
       this.textTasks=null;this.prepared=null;
       await this.finishCheckpoints();
       const error=errors.find(e=>e?.auth)||errors.find(Boolean);

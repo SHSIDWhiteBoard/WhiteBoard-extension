@@ -191,6 +191,44 @@ async function progressive(){
   console.log('Calendar, slow course, foreground assignment, grades, file links and sizes progress independently.');
 }
 
+async function renewedCoursePriority(){
+  const {e}=fixture(),next=gate(),calendar=gate();
+  const ancient=current-500*86400;
+  e.firstList=async()=>({complete:true,items:[
+    {id:'ordinary'},{id:'recent',modified:iso(current)},
+    {id:'renewed',modified:iso(ancient)},{id:'dormant',modified:iso(ancient)}
+  ]});
+  e.courseGrades=async()=>[];
+  e.checkSizes=async()=>{};
+  const priorities=[];
+  e.request=async path=>{
+    const url=new URL(path,origin),p=url.pathname;
+    if(p.includes('/calendars/')){await calendar.wait;return json([]);}
+    if(!p.endsWith('/renewed/contents'))return json([]);
+    priorities.push(e.courseRanks.get('renewed'));
+    if(url.searchParams.has('offset')){await next.wait;return json([]);}
+    const page=json([{...content('returning','document'),body:'New reading'}]);
+    page.data.paging={nextPage:path+'&offset=1'};
+    return page;
+  };
+  await e.refresh();
+  await until(()=>priorities.length===2,'Missing follow-up page');
+  assert.deepEqual(priorities,[5,3],'Fresh content must promote subsequent requests immediately');
+  const score=(cid,kind)=>e.requestPriority({cid,kind});
+  assert(score('recent','inventory')<score('ordinary','inventory'));
+  assert(score('ordinary','inventory')<score('dormant','inventory'));
+  assert(score('dormant','inventory')<score('ordinary','attachments'));
+  calendar.resolve();
+  await until(()=>e.job.timings.deadlines!=null,'Missing calendar update');
+  assert.equal(e.courseRanks.get('renewed'),3,'Late calendar data must retain the new priority');
+  next.resolve();await e.running;
+  assert.equal(e.job.error,'');
+  assert(e.model.cache.renewed.records.returning);
+  assert(!e.model.cache.dormant);
+  assert.equal(e.observedActivity.size,0);
+  console.log('Old enrollments get checked before attachment backlogs and fresh material promotes unfinished courses.');
+}
+
 async function foregroundDuringBulk(){
   for(const stale of [false,true]){
     const {e}=fixture(),inventory=gate(),bulk=gate(),received=gate();
@@ -937,6 +975,7 @@ async function upgrade(){
   await cancelledText();
   await displayPriority();
   await progressive();
+  await renewedCoursePriority();
   await foregroundDuringBulk();
   await clickWhileAttachmentsLoad();
   await confirmedEmptyInstructions();
