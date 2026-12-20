@@ -810,16 +810,21 @@ def main():
             page.bring_to_front()
             worker=ctx.service_workers[0]
             source_tab=frame().evaluate('()=>chrome.tabs.getCurrent()')
-            # Only the tab's position matters. Chrome can defer starting
-            # a background about:blank renderer until the tab is activated.
-            sentinel=worker.evaluate("id=>chrome.tabs.create({windowId:id,url:'about:blank',active:false})",source_tab['windowId'])
-            assert not sentinel['active'] and sentinel['index']>source_tab['index']
+            # A deferred background tab can emit its page event during the
+            # next click. Finish opening this spare tab first, then restore
+            # the dashboard before observing the actual Blackboard opener.
+            sentinel_page=ctx.new_page()
+            sentinel_page.bring_to_front()
+            sentinel=worker.evaluate("async id=>(await chrome.tabs.query({windowId:id,active:true}))[0]",source_tab['windowId'])
+            assert sentinel['id']!=source_tab['id'] and sentinel['index']>source_tab['index']
+            page.bring_to_front()
             def wait_active(tab_id):
                 deadline=time.monotonic()+5
                 while time.monotonic()<deadline:
                     if worker.evaluate('async id=>{await tabQueue;return (await chrome.tabs.get(id)).active}',tab_id):return
                     page.wait_for_timeout(25)
                 raise AssertionError('Expected active tab '+str(tab_id))
+            wait_active(source_tab['id'])
             with ctx.expect_page() as opened:ui.locator('[data-open]').first.click()
             native=opened.value;native.locator('#native-submit').wait_for()
             assert native.url.startswith(ORIGIN+'/webapps/assignment/uploadAssignment?')
