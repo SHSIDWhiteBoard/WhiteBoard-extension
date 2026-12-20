@@ -210,9 +210,12 @@ not a server-provided change feed.
 A normal refresh checks **every enrollment on every visit**. It gives the
 assignment, folder or course you open first priority, followed by your current
 course filter, favorites, upcoming assignments and recent courses. No course
-has to wait a day or a week to be checked again. Full refresh checks details
-again and revisits the individual folders. Retry failed courses limits work to
-the sections and grades needing attention.
+has to wait a day or a week to be checked again. A course can be older than
+the files in it. WhiteBoard checks older enrollments before finishing the
+queue of ordinary attachments and raises a course's priority when it finds
+recent material. Full refresh checks details again and revisits individual
+folders. Retry failed courses limits work to the sections and grades needing
+attention.
 
 WhiteBoard prepares the interface while it checks the signed-in account.
 On the native login page, it can open the local database without reading any
@@ -227,6 +230,18 @@ Links in instructions count toward link discovery, as do links in the body
 and description of a folder or a file. WhiteBoard checks these fields before
 reporting that it has finished checking links. Grades, text comparisons and
 file sizes can finish in the background.
+
+When one course remains, the status bar shows the number of folders or
+items checked and how long that last check has been running. It names the
+course once it appears on the dashboard. You can open available links
+while you wait. The bar also tells you when Blackboard requests a pause,
+when the calendar is still loading and how many file sizes have been checked.
+
+During a normal refresh, if the last course has one unanswered link request
+and the connection has otherwise been responsive, WhiteBoard can retry it
+after six seconds. This uses one of the usual retries and can happen once per
+refresh. WhiteBoard waits through server pauses, keeps the normal timeout
+for hidden tabs and leaves responses already being read alone.
 
 A content ID takes priority when matching a calendar entry to an assignment.
 Blackboard sometimes returns only a grade column ID. WhiteBoard uses a unique
@@ -244,7 +259,8 @@ The crawler uses these sources together.
   saved dates and show a warning.
 - A course inventory includes descendants where Blackboard supports recursive
   reads. If a course rejects the recursive listing, WhiteBoard checks its root
-  and follows accessible folders. It checks older branches too, since a folder
+  and follows accessible folders. It can start a subfolder while another
+  branch is still loading. It checks older branches too, since a folder
   timestamp can stay unchanged when a teacher adds a file inside it.
   A direct folder access denial is reported once with the folder path. The
   next refresh checks it again. Full refresh and Retry failed courses also
@@ -289,10 +305,11 @@ available after a tab closes. An explicit cancel also attempts to save
 completed courses when the session and server allow it. A service-worker
 restart retains saved data and the active tab's ownership.
 
-**Settings → Last refresh measurements** shows the first links, the time
-when checks finished, the first dashboard frame with the checked links,
-total time, request categories, peak concurrency and local saves. Times
-start at the extension refresh. Signing in and browser startup take
+**Settings → Last refresh measurements** shows the first links, the wait
+for the last course, when link checks finished, the first dashboard frame
+with the checked links, total time, request categories, peak concurrency
+and local saves. Times start at the extension refresh.
+Signing in and browser startup take
 additional time. Check **Contents → Refresh coverage needs attention** for
 inaccessible folders. A completed check can include an access denial.
 
@@ -377,18 +394,25 @@ submission and the second starts at page reload.
 
 | Visible milestone | First login | Page reload |
 | --- | ---: | ---: |
-| First file links | 1.75 s | 3.70 s |
-| First assignment entries | 1.99 s | 3.70 s |
-| Link checks finished | 9.40 s | 6.60 s |
-| Background work finished | 54.73 s | 7.23 s |
+| First file links | 1.32 s | 1.58 s |
+| First assignment entries | 1.87 s | 1.58 s |
+| Link checks finished | 10.38 s | 4.39 s |
+| Background work finished | 50.84 s | 5.13 s |
 
 On both visits, all indexed destinations at link completion matched those
 after background work finished. The return visit reused every indexed record.
-In a separate `--links-only --warm` run, the checks took 9.21 s and 4.77 s.
-The reload reused all records even after cancelling the background work.
+The interval between the last two course checks was 0.05 seconds on login
+and 0.90 seconds on reload.
 
-Ten seconds is a target. An earlier login took 10.06 s, and a slow server,
-larger account or busy browser can take longer. A completed check includes
+A separate `--links-only --warm` check after the HTML parsing change took
+8.35 seconds from login and 3.86 seconds from reload. The final course
+accounted for 0.03 seconds and 0.77 seconds of those waits. The reload
+reused all records even after cancelling background work. In a synthetic
+test with a deliberately unanswered request, WhiteBoard retried once and
+finished checking links 6.37 seconds after the refresh started.
+
+Ten seconds is a target. A slow server, larger account or busy browser can
+take longer. A completed check includes
 reported access denials. The test found inaccessible folders and deadlines
 without matching activity links. Every indexed file had a URL. The test did
 not open each destination, submit work or launch any assessment.
