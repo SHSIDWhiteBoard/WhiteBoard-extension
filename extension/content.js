@@ -2,14 +2,49 @@
 (()=>{
   if(window.top!==window||location.origin!==WB_CONFIG.origin)return;
   let root,frame,ready=false,timeout,shown=false,wanted=false,engine,originalOverflow,changed=[];
-  const remote=WBMessaging.send;
+  const label='WhiteBoard · browser preview';
+  const remote=async message=>{
+    if(!globalThis.WBMessaging)throw Error('Reload WhiteBoard at chrome://extensions, then refresh Blackboard.');
+    return WBMessaging.send(message);
+  };
   function supported(){
     const p=location.pathname;
     if(/login|logout|assessment|assignment|discussion|attempt|grade|bbcswebdav|\/learn\/api\//i.test(p))return false;
     return p==='/'||/^\/webapps\/portal\//.test(p)||p==='/ultra'||p==='/ultra/'||/^\/ultra\/(stream|course$|calendar$)/.test(p)||
       /^\/webapps\/blackboard\/(content\/listContent.jsp|execute\/(launcher|modulepage\/view))$/.test(p);
   }
+  function waitForBody(){
+    if(document.body)return Promise.resolve();
+    // Blackboard's portal scripts can hold DOMContentLoaded for a long time.
+    // Stop observing as soon as there is somewhere to put the toolbar.
+    return new Promise(resolve=>{
+      const observer=new MutationObserver(()=>{
+        if(!document.body)return;
+        observer.disconnect();resolve();
+      });
+      observer.observe(document,{childList:true,subtree:true});
+    });
+  }
+  function showStatus(){
+    if(!root||shown||root.firstElementChild.querySelector('iframe'))return;
+    // A hidden dashboard can share an idle renderer with Chrome's extension
+    // worker. Render the startup indicator in the extension before waiting
+    // for either of them. This document has no scripts or account data.
+    const status=document.createElement('iframe');
+    status.title='Starting WhiteBoard';
+    status.tabIndex=-1;
+    status.style.cssText='display:block;border:0;width:28px;height:28px;flex:none;pointer-events:none;';
+    status.src=chrome.runtime.getURL('ui/startup.html');
+    root.firstElementChild.prepend(status);
+    root.querySelector('span').textContent='Starting WhiteBoard…';
+  }
+  function finishStatus(message=label){
+    if(!root)return;
+    root.firstElementChild.querySelector('iframe')?.remove();
+    root.querySelector('span').textContent=message;
+  }
   function restore(){
+    finishStatus();
     shown=false;if(frame){frame.hidden=true;frame.style.display='none';}
     for(const [element,inert] of changed)element.inert=inert;changed=[];
     if(originalOverflow!==undefined)document.documentElement.style.overflow=originalOverflow;
@@ -21,6 +56,7 @@
     if(!shown){changed=[...document.body.children].filter(e=>e!==root).map(e=>[e,e.inert]);for(const [element]of changed)element.inert=true;}
     originalOverflow??=document.documentElement.style.overflow;document.documentElement.style.overflow='hidden';
     root.style.height='100vh';frame.hidden=false;frame.style.display='block';root.querySelector('button').textContent='Original Blackboard';shown=true;
+    finishStatus();
   }
   function prepareFrame(){
     if(frame||!root||!supported())return;
@@ -42,8 +78,8 @@
       // If the last ready signal was lost, a click can replace the hidden
       // frame immediately. The verified account and running crawl stay put.
       frame.remove();frame=null;
-      root.querySelector('span').textContent='WhiteBoard · browser preview';
     }
+    if(!ready)showStatus();
     prepareFrame();
     if(!ready){
       clearTimeout(timeout);
@@ -56,11 +92,11 @@
       },20000);
     }else cover();
   }
-  function toolbar(message='WhiteBoard · browser preview'){
+  function toolbar(){
     if(root)return;root=document.createElement('div');root.id='whiteboard-extension-root';
     root.style.cssText='position:fixed;top:0;left:0;width:100%;height:38px;z-index:2147483647;background:#0f172a;color:#fff;font:13px system-ui;box-shadow:0 1px 8px #0003;';
-    const bar=document.createElement('div');bar.style.cssText='display:flex;align-items:center;justify-content:space-between;height:38px;padding:0 12px;';
-    const text=document.createElement('span');text.textContent=message;
+    const bar=document.createElement('div');bar.style.cssText='display:flex;align-items:center;gap:9px;height:38px;padding:0 12px;';
+    const text=document.createElement('span');text.setAttribute('role','status');text.textContent=label;text.style.marginRight='auto';
     const button=document.createElement('button');button.type='button';button.textContent='Open WhiteBoard';button.style.cssText='border:1px solid #64748b;background:#1e293b;color:white;border-radius:6px;padding:4px 12px;font:13px system-ui;cursor:pointer';button.addEventListener('click',()=>{(shown?native():show()).catch(error=>text.textContent=error.message);});
     bar.append(text,button);root.append(bar);document.body.append(root);
   }
@@ -73,16 +109,16 @@
       // Its first state request waits for verified data. Native-only tabs
       // and unsupported routes never create the dashboard.
       let preload=false;
-      const mounted=(document.body?Promise.resolve():new Promise(done=>
-        document.addEventListener('DOMContentLoaded',done,{once:true}))).then(()=>{
-          if(supported()){
-            toolbar();
-            if(preload)prepareFrame();
-          }
-        });
+      const mounted=waitForBody().then(()=>{
+        if(supported()){
+          toolbar();
+          showStatus();
+          if(preload)prepareFrame();
+        }
+      });
       try{
         const nativeOnly=await remote({type:'mode'});
-        if(nativeOnly&&!force){await mounted;return;}
+        if(nativeOnly&&!force){await mounted;finishStatus();return;}
         preload=!nativeOnly;
         if(preload)prepareFrame();
         const candidate=new WBCrawler(WB_CONFIG.origin,remote,{dashboard:true});
@@ -121,7 +157,6 @@
       if(message.path==='/api/ready'){
         if(!frame?.isConnected||message.frameURL!==frame.src)return {ok:false};
         ready=true;clearTimeout(timeout);
-        if(root)root.querySelector('span').textContent='WhiteBoard · browser preview';
         cover();return {ok:true};
       }
       if(message.path==='/api/native'){await native();return {ok:true};}

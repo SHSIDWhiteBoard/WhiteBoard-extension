@@ -46,6 +46,7 @@ FILES = {'CHANGELOG.md': 'User-facing extension changes grouped by release.',
  'adapter.js': 'Adapts the shared desktop UI request bridge to validated extension messages.',
  'extension-ui.js': 'Browser-specific startup, sign-in fallback and settings around the shared '
                     'WhiteBoard renderer.',
+ 'startup.html': 'Script-free loading indicator shown in the toolbar while Chrome starts the extension.',
  'build_extension.py': 'Builds an allowlisted unpacked Chrome extension and ZIP from the extension '
                        'source and shared frontend.',
  'verify_extension.py': 'Runs the actual MV3 extension in disposable Chromium against synthetic '

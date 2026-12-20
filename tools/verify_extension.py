@@ -15,6 +15,8 @@ from build_extension import build
 
 ROOT=Path(__file__).resolve().parents[1]
 ORIGIN='https://school.example'
+DASHBOARD='#whiteboard-extension-root > iframe'
+STARTUP='#whiteboard-extension-root > div > iframe'
 
 def chromium_args(extension, low_memory):
     """Keep test-only browser settings out of the extension and normal profiles."""
@@ -50,8 +52,10 @@ def main():
             <a href="#top">Top</a><a href="javascript:alert(1)">Invalid</a>"""
         calls=[];errors=[]
         held_identity=[]
+        held_script=[]
         held_attachments=[]
         state['hold_first_identity']=True
+        state['hold_portal_script']=True
         def fixture(route):
             request=route.request;url=urlsplit(request.url);query=parse_qs(url.query);path=url.path
             calls.append((path,query,request.method))
@@ -153,15 +157,27 @@ def main():
                 route.fulfill(content_type='image/svg+xml',body='<svg xmlns="http://www.w3.org/2000/svg" width="240" height="60"><rect width="240" height="60" fill="#dbeafe"/><text x="20" y="36">Example diagram</text></svg>');return
             if path.endswith('.pdf'):
                 route.fulfill(content_type='application/pdf',headers={'Content-Length':'1024'},body='x'*1024);return
-            route.fulfill(content_type='text/html',headers={'Content-Security-Policy':"default-src 'self'; script-src 'self'; frame-src 'self'; style-src 'self' 'unsafe-inline'"},body='<html><body><h1>Original Blackboard</h1><button id="native-submit">Native submission</button></body></html>')
+            if path=='/portal-startup.js':
+                held_script.append(route)
+                return
+            script=''
+            if path.endswith('/tabAction') and state.pop('hold_portal_script',False):
+                script='<script src="/portal-startup.js"></script>'
+            route.fulfill(content_type='text/html',headers={'Content-Security-Policy':"default-src 'self'; script-src 'self'; frame-src 'self'; style-src 'self' 'unsafe-inline'"},body='<html><body><h1>Original Blackboard</h1><button id="native-submit">Native submission</button>'+script+'</body></html>')
         with sync_playwright() as p:
-            def context():
+            def context(*, intercept_worker=False):
                 ctx=p.chromium.launch_persistent_context(str(base/'profile'),channel='chromium',headless=True,
                     args=chromium_args(extension,args.low_memory))
-                # Finish installation before intercepting the worker's requests.
                 worker=(ctx.service_workers or [ctx.wait_for_event('serviceworker',timeout=90000)])[0]
-                assert worker.url.startswith('chrome-extension://') and worker.evaluate("typeof dispatch === 'function'")
-                ctx.route(ORIGIN+'/**',fixture)
+                assert worker.url.startswith('chrome-extension://')
+                # Context-wide routing waits for all workers to start. Use
+                # page routing until the first real dashboard is running.
+                first=ctx.pages[0]
+                if intercept_worker:
+                    # Fault injection needs a live worker before navigation.
+                    first.goto(worker.url.rsplit('/',1)[0]+'/ui/startup.html')
+                    assert worker.evaluate("typeof dispatch === 'function'")
+                first.route(ORIGIN+'/**',fixture)
                 ctx.add_cookies([{'name':'session','value':'fixture','domain':'school.example','path':'/','httpOnly':True,'secure':True}])
                 return ctx
             ctx=context();page=ctx.pages[0];page.on('pageerror',lambda e:errors.append(str(e)))
@@ -169,19 +185,29 @@ def main():
             assert page.locator('#native-submit').is_visible()
             assert not page.locator('#whiteboard-extension-root').count()
             assert not any(path.startswith('/learn/api/') for path,_,_ in calls)
-            page.goto(ORIGIN+'/webapps/portal/execute/tabs/tabAction',wait_until='domcontentloaded')
-            dashboard=page.locator('#whiteboard-extension-root iframe')
+            page.goto(ORIGIN+'/webapps/portal/execute/tabs/tabAction',wait_until='commit')
+            # A slow portal script must not hold the toolbar or the extension
+            # renderer behind DOMContentLoaded. Never reveal account data here.
+            page.locator(STARTUP).wait_for()
+            page.frame_locator(STARTUP).locator('img').wait_for()
+            assert page.evaluate("document.readyState==='loading'") and held_script
+            dashboard=page.locator(DASHBOARD)
             dashboard.wait_for(state='attached',timeout=45000)
             deadline=time.monotonic()+30
             while not held_identity and time.monotonic()<deadline:page.wait_for_timeout(50)
             assert held_identity and not dashboard.is_visible()
             assert not page.locator('#native-submit').evaluate('(e)=>e.inert || !!e.closest("[inert]")')
             assert not any('memberships' in path or 'calendars' in path for path,_,_ in calls)
+            held_script.pop().fulfill(content_type='application/javascript',body='void 0;')
+            page.wait_for_load_state('domcontentloaded')
             held_identity.pop().fulfill(status=200,content_type='application/json',body=json.dumps({
                 'id':state['user'],'userName':'demo','name':{'given':'Test','family':'Student'}}))
-            ui=page.frame_locator('#whiteboard-extension-root iframe')
+            ui=page.frame_locator(DASHBOARD)
             ui.locator('#shell').wait_for(timeout=45000)
-            def frame():return next(f for f in page.frames if f.url.startswith('chrome-extension://'))
+            page.locator(STARTUP).wait_for(state='detached')
+            ctx.route(ORIGIN+'/**',fixture)
+            print('Startup indicator appears before portal scripts finish and leaves when the verified dashboard opens.',flush=True)
+            def frame():return next(f for f in page.frames if f.url.startswith('chrome-extension://') and '/ui/index.html' in f.url)
             def finished():
                 end=time.monotonic()+30
                 while time.monotonic()<end:
@@ -282,7 +308,7 @@ def main():
                 native.locator('#native-submit').wait_for()
                 assert native.url.startswith(ORIGIN+path+'?')
                 assert parse_qs(urlsplit(native.url).query)==params
-                assert not native.locator('#whiteboard-extension-root iframe').count()
+                assert not native.locator(DASHBOARD).count()
                 native.close();page.bring_to_front()
                 assert frame().evaluate('contentsPath')==previous_path
             course_params={'type':['Course'],'id':['_10_1']}
@@ -537,8 +563,8 @@ def main():
             state['throttle']=True
             frame().evaluate('refreshNow(true)')
             peer=ctx.new_page();peer.goto(ORIGIN+'/webapps/portal/execute/tabs/tabAction')
-            peer.frame_locator('#whiteboard-extension-root iframe').locator('#shell').wait_for()
-            peer_frame=next(f for f in peer.frames if f.url.startswith('chrome-extension://'))
+            peer.frame_locator(DASHBOARD).locator('#shell').wait_for()
+            peer_frame=next(f for f in peer.frames if f.url.startswith('chrome-extension://') and '/ui/index.html' in f.url)
             peer_job=peer_frame.evaluate("api('/api/refresh')")
             assert peer_job['busy'] and 'Another Blackboard tab' in peer_job['message'],peer_job
             finished();peer.close()
@@ -744,7 +770,7 @@ def main():
             native=opened.value;native.locator('#native-submit').wait_for()
             assert native.url.startswith(ORIGIN+'/webapps/assignment/uploadAssignment?')
             assert parse_qs(urlsplit(native.url).query,keep_blank_values=True)=={'content_id':['_a_1'],'course_id':['_10_1'],'group_id':[''],'mode':['view']}
-            assert native.locator('#native-submit').is_visible();assert native.locator('#whiteboard-extension-root iframe').count()==0
+            assert native.locator('#native-submit').is_visible();assert native.locator(DASHBOARD).count()==0
             first_tab=worker.evaluate('()=>chrome.tabs.query({active:true,currentWindow:true}).then(t=>t[0])')
             assert first_tab['windowId']==source_tab['windowId'] and first_tab['index']==source_tab['index']+1
             # Each new link goes immediately beside WhiteBoard, even with older links open.
@@ -808,7 +834,7 @@ def main():
             for interrupted in ('mode','load','lease','/api/state','/api/progress','/api/ready'):
                 ctx.close()
                 calls.clear()
-                ctx=context()
+                ctx=context(intercept_worker=True)
                 page=ctx.pages[0]
                 page.on('pageerror',lambda e:errors.append(str(e)))
                 worker=ctx.service_workers[0]
@@ -832,13 +858,13 @@ def main():
                     page.wait_for_timeout(50)
                 assert worker.evaluate('globalThis.interrupted'),interrupted
                 if interrupted not in ('lease','/api/progress'):
-                    assert not page.locator('#whiteboard-extension-root iframe').is_visible()
+                    assert not page.locator(DASHBOARD).is_visible()
                     assert not page.locator('#native-submit').evaluate('(e)=>e.inert || !!e.closest("[inert]")')
                 cdp.send('ServiceWorker.stopAllWorkers')
-                ui=page.frame_locator('#whiteboard-extension-root iframe')
+                ui=page.frame_locator(DASHBOARD)
                 ui.locator('#shell').wait_for(timeout=30000)
                 finished()
-                assert page.locator('#whiteboard-extension-root iframe').count()==1
+                assert page.locator(DASHBOARD).count()==1
                 assert frame().evaluate('state.courses.length===2 && !jobError && !state.auth_required')
                 assert sum(path.endswith('/memberships') for path,_,_ in calls)==1,calls
                 assert not any(path.endswith('/attachments') for path,_,_ in calls),calls
@@ -875,7 +901,7 @@ def main():
             # usable. Manual frame recovery reuses the existing account.
             ctx.close()
             calls.clear()
-            ctx=context()
+            ctx=context(intercept_worker=True)
             page=ctx.pages[0]
             page.on('pageerror',lambda e:errors.append(str(e)))
             worker=ctx.service_workers[0]
@@ -896,10 +922,10 @@ def main():
                 };
             }""")
             page.goto(ORIGIN+'/webapps/portal/execute/tabs/tabAction')
-            ui=page.frame_locator('#whiteboard-extension-root iframe')
+            ui=page.frame_locator(DASHBOARD)
             ui.locator('#shell').wait_for(state='attached')
             ui.locator('#page-body .banner').filter(has_text='could not reconnect').wait_for(state='attached')
-            assert not page.locator('#whiteboard-extension-root iframe').is_visible()
+            assert not page.locator(DASHBOARD).is_visible()
             assert not page.locator('#native-submit').evaluate('(e)=>e.inert || !!e.closest("[inert]")')
             worker.evaluate("disconnectedPath='/api/progress'")
             page.locator('#whiteboard-extension-root > div > button').click()
@@ -909,7 +935,7 @@ def main():
             while not worker.evaluate("!!globalThis.allowReady") and time.monotonic()<end:
                 page.wait_for_timeout(50)
             assert worker.evaluate("!!globalThis.allowReady")
-            assert not page.locator('#whiteboard-extension-root iframe').is_visible()
+            assert not page.locator(DASHBOARD).is_visible()
             assert not page.locator('#native-submit').evaluate('(e)=>e.inert || !!e.closest("[inert]")')
             worker.evaluate('allowReady()')
             ui.locator('#shell').wait_for()
@@ -925,7 +951,8 @@ def main():
             print('A longer interruption leaves native controls or the verified dashboard available for a manual retry.',flush=True)
             state['user']=None;page.reload();page.locator('#whiteboard-extension-root').wait_for()
             page.wait_for_function("()=>document.querySelector('#whiteboard-extension-root').textContent.includes('Sign in')")
-            assert page.locator('#native-submit').is_visible();assert page.locator('#whiteboard-extension-root iframe').count()==0
+            assert page.locator('#native-submit').is_visible();assert page.locator(DASHBOARD).count()==0
+            assert page.locator(STARTUP).count()==0
             assert not errors,errors
             ctx.close()
             print('Browser restart cache reuse and signed-out native fallback passed.',flush=True)

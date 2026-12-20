@@ -10,12 +10,12 @@ from pathlib import Path
 import tempfile
 import time
 from urllib.parse import urlsplit
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright
 from build_extension import build
 from verify_extension import chromium_args
 
 SCHOOL = 'https://shs.blackboardchina.cn'
-UI = '#whiteboard-extension-root iframe'
+UI = '#whiteboard-extension-root > iframe'
 READS = {'GET', 'HEAD', 'OPTIONS'}
 
 
@@ -67,26 +67,31 @@ def sign_in(page, args):
         password.press('Enter')
     if not submitted or not page.url.startswith(origin+'/') or password.count():
         raise RuntimeError('Could not verify sign-in')
-    # Use the actual login landing if supported. A second navigation while
-    # crawling discards the first session and makes the timing misleading.
+    # Never redirect the test to the portal. A successful second navigation
+    # would hide an extension that failed to start where Blackboard landed.
     path = urlsplit(page.url).path
-    supported = (path in ('/', '/ultra', '/ultra/', '/ultra/course', '/ultra/calendar',
-                          '/webapps/blackboard/content/listContent.jsp', '/webapps/blackboard/execute/launcher',
-                          '/webapps/blackboard/execute/modulepage/view') or
-                 path.startswith(('/webapps/portal/', '/ultra/stream')))
-    if not supported:
-        page.goto(origin+'/webapps/portal/execute/tabs/tabAction?tab_tab_group_id=_1_1',
-                  wait_until='domcontentloaded', timeout=60000)
+    landing = next((prefix for prefix in ('/webapps/portal/', '/ultra', '/webapps/blackboard/')
+                    if path.startswith(prefix)), 'root' if path == '/' else 'other')
+    print('Login landing category', landing, flush=True)
     return start
 
 
 def measure(page, start, label, timeout, links_only=False):
     ui = page.frame_locator(UI)
     print(label, 'waiting for dashboard after', round(time.monotonic()-start, 3), 'seconds', flush=True)
-    page.locator(UI).first.wait_for(state='attached', timeout=timeout*1000)
-    print(label, 'extension frame attached after', round(time.monotonic()-start, 3), 'seconds', flush=True)
-    ui.locator('#shell').wait_for(timeout=max(1000, (timeout-time.monotonic()+start)*1000))
-    frame = next(f for f in page.frames if f.url.startswith('chrome-extension://'))
+    for milestone, locator, target in (
+        ('toolbar', page.locator('#whiteboard-extension-root'), 'visible'),
+        ('extension frame', page.locator(UI), 'attached'),
+        ('dashboard shell', ui.locator('#shell'), 'visible'),
+    ):
+        try:
+            locator.wait_for(state=target, timeout=max(1000, (timeout-time.monotonic()+start)*1000))
+        except PlaywrightTimeout:
+            raise RuntimeError(f'{label} timed out waiting for the {milestone}') from None
+        print(label, milestone, target, 'after', round(time.monotonic()-start, 3), 'seconds', flush=True)
+    frame = page.locator(UI).element_handle().content_frame()
+    if not frame or not frame.url.startswith('chrome-extension://'):
+        raise RuntimeError('WhiteBoard dashboard frame is missing')
     # Browser performance.timeOrigin and the host clock use the same epoch.
     # Keep the external polling measurements as a separate upper bound.
     started_at = time.time() - (time.monotonic()-start)
@@ -202,12 +207,11 @@ def main():
                 args=chromium_args(extension,args.low_memory))
             try:
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
-                # Finish installing the unpacked extension before native login.
-                # No school navigation, cache lookup or prefetch happens here.
+                # Wait for installation, but do not start or inspect the
+                # worker manually. Test the same startup path as a user.
                 print('Waiting for unpacked extension installation.', flush=True)
                 worker = (ctx.service_workers or [ctx.wait_for_event('serviceworker', timeout=args.timeout*1000)])[0]
-                if (not worker.url.startswith('chrome-extension://') or
-                        not worker.evaluate("typeof dispatch === 'function'")):
+                if not worker.url.startswith('chrome-extension://'):
                     raise RuntimeError('The extension worker did not start')
                 print('Temporary browser and installation seconds', round(time.monotonic()-installed_at, 3), flush=True)
                 counts = Counter()

@@ -20,4 +20,5 @@ These guides describe maintained Git files. Generated builds, environments, cach
 | [messaging.js](messaging.js) | Reconnects the school page and dashboard after interrupted Chrome messages without replaying user actions. |
 | [README.md](README.md) | Directory purpose, maintained-entry inventory, and usage instructions. |
 | [refresh-queue.js](refresh-queue.js) | Adaptive request limits, shared Blackboard retry pauses and live priority scheduling. |
+| [startup.html](startup.html) | Script-free loading indicator shown in the toolbar while Chrome starts the extension. |
 <!-- END DIRECTORY GUIDE -->

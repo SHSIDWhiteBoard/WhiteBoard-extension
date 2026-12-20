@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'">
+  <title>Starting WhiteBoard</title>
+  <style>
+    body { margin: 0; display: grid; place-items: center; height: 100vh; overflow: hidden; }
+    img { border-radius: 5px; }
+    body::after {
+      content: ""; position: absolute; width: 22px; height: 22px;
+      border: 2px solid #475569; border-top-color: #93c5fd; border-radius: 50%;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      body::after { animation: spin 1s linear infinite; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+    }
+  </style>
+</head>
+<body><img alt="" src="logo.png" width="16" height="16"></body>
+</html>
