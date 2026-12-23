@@ -7,7 +7,7 @@ There is no separate WhiteBoard login, desktop helper, or password store.
 ## Install locally
 
 1. Build with `python tools/build_extension.py` from this repository, or extract
-   the release ZIP `WhiteBoard-extension-0.1.0-beta.2.zip` into a permanent folder.
+   the release ZIP `WhiteBoard-extension-0.1.0-beta.3.zip` into a permanent folder.
 2. Open `chrome://extensions` in Chrome or `edge://extensions` in Edge and turn on **Developer mode**.
 3. Click **Load unpacked** and select **`dist/WhiteBoard-extension`** (or the
    extracted folder containing `manifest.json`). Do not select the source
@@ -30,8 +30,8 @@ Replace the files in the same installed folder with the new release's extracted
 files, use **Reload** on its card in the browser's extensions page, then refresh
 Blackboard. Keep the installation and folder path to retain local data. Removing
 the extension deletes that data. GitHub ZIP releases do not update automatically.
-The numeric browser version for Beta 2 is `0.1.0.2`; its display version and GitHub
-tag are `0.1.0-beta.2` and `v0.1.0-beta.2`. Later releases must increase the numeric
+The numeric browser version for Beta 3 is `0.1.0.3`; its display version and GitHub
+tag are `0.1.0-beta.3` and `v0.1.0-beta.3`. Later releases must increase the numeric
 version as well as changing their readable beta label.
 
 ## What works

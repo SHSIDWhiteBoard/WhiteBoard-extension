@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.1.0-beta.3 — 23 December 2026
+
+Changes since 0.1.0 Beta 2.
+
+### New features
+
+- Browse assignments and verified course links as they arrive, while remaining
+  courses, text comparisons, and file sizes continue loading in the background.
+- Prioritize the course or assignment you are viewing. Requests adapt to the
+  connection and can follow available folder branches without waiting for a slow
+  neighboring folder; server-requested pauses apply across the refresh.
+- See a blue progress bar across the top during startup and refresh, plus clearer
+  last-course checks, server pauses, and file-size counts. Cancel stays in place.
+- Inspect **Settings → Last refresh measurements** for loading milestones, request
+  counts, and saved progress. Timing depends on the school server and account size.
+- Use **Open WhiteBoard** or **Retry WhiteBoard** to reopen an interrupted dashboard
+  while retaining an existing course refresh and previously verified links.
+
+### Bugfixes
+
+- Recover from dropped or unanswered browser startup messages, ignore delayed
+  replies from replaced dashboards, and keep the toolbar and verified dashboard
+  available when Blackboard redraws the page.
+- Preserve clicked assignment instructions and embedded links while background
+  listings catch up. Merge late instructions with attachments and finish empty
+  assignment details promptly.
+- Retain verified first-visit links when background text reads are interrupted,
+  including courses with restricted folders; preserve the access warnings too.
+- Match deadlines by grade-column identity before comparing titles, identify
+  grade-page links, and use verified native launch links for Classic Blackboard
+  tests, surveys, and discussions.
+- Fill calendar gaps using paged requests within Blackboard's date limits, and
+  reuse unchanged details instead of fetching them again unnecessarily.
+- Check timestamp boundaries with overlapping whole-second queries so refreshes
+  do not miss edits made during a previous scan or at the same timestamp.
+- Check old enrollments before attachment backlogs and bring newly active course
+  material into the dashboard while the crawl is still running.
+- Wait for new browser tabs to finish opening before navigating to Blackboard
+  links, and read description text and links from the same parsed document.
+
+### Other changes
+
+- Browser version is `0.1.0.3`, displayed as `0.1.0-beta.3`.
+- Reduce duplicate assignment data and repeated file lookups, batch local saves,
+  and let checked links appear before file-size probes compete for connections.
+- Keep content inventories as the source for change detection. The school activity
+  stream is not a complete supported feed; attachments changed without a parent
+  revision may still need **Full refresh**.
+- This remains an unpacked Chrome/Edge beta for `https://shs.blackboardchina.cn`.
+  Updates are manual; browser-store publication and macOS validation are not included.
+- Update in the existing installed folder, reload the extension, and refresh
+  Blackboard to retain local settings and cached data. Removing the extension
+  deletes its local data.
+- Validated on Windows with build/regression checks and the full synthetic browser
+  suite in Playwright Chromium and Microsoft Edge using disposable profiles.
+
 ## 0.1.0-beta.2 — 18 December 2026
 
 Changes since 0.1.0 Beta 1.
